@@ -182,22 +182,25 @@ export function createParticipation({ store, commercial, campaign, now = () => n
 /** The existing durable outbox outlives campaign configuration for admitting new responses. */
 export function createParticipationDelivery({ store, commercial, now = () => new Date().toISOString() }) {
   async function deliver(row) {
-    const outcome = await commercial.deliverParticipation({ userId: row.userId, ...(row.survey === 'organisation-v1' ? { originalLinkId: row.linkId } : {}),
+    const originalLinkId = row.survey === 'organisation-v1' ? row.linkId ?? undefined : undefined;
+    const outcome = await commercial.deliverParticipation({ userId: row.userId, originalLinkId,
       completion: { campaign: row.campaign, version: row.version, eventId: row.eventId, completionId: row.responseId, completedAt: row.completedAt } })
       .catch(() => ({ kind: 'unknown' }));
     const attempts = row.attempts + 1;
+    // The programme row's link identifies the original binding, including after a retry through another link.
+    const linkId = originalLinkId === undefined ? outcome.linkId ?? null : null;
     if (ACCEPTED.has(outcome.kind)) {
-      const recorded = await store.recordAttempt(row.responseId, { state: 'accepted', outcome: outcome.kind, attempts, status: outcome.status ?? null, linkId: outcome.linkId ?? null, rewardId: outcome.reward?.id || null, receipt: outcome.reward ?? null });
+      const recorded = await store.recordAttempt(row.responseId, { state: 'accepted', outcome: outcome.kind, attempts, status: outcome.status ?? null, linkId, rewardId: outcome.reward?.id || null, receipt: outcome.reward ?? null });
       return recorded ? outcome.kind : 'skipped';
     }
     if (outcome.kind === 'refused') {
-      const recorded = await store.recordAttempt(row.responseId, { state: 'refused', outcome: 'refused', attempts, status: outcome.status ?? null, linkId: outcome.linkId ?? null });
+      const recorded = await store.recordAttempt(row.responseId, { state: 'refused', outcome: 'refused', attempts, status: outcome.status ?? null, linkId });
       return recorded ? 'refused' : 'skipped';
     }
     const kind = RETRY.has(outcome.kind) ? outcome.kind : 'unknown';
     const delay = BACKOFF_SECONDS[Math.min(attempts, BACKOFF_SECONDS.length) - 1];
     const nextAttemptAt = new Date(Date.parse(now()) + delay * 1000).toISOString();
-    const recorded = await store.recordAttempt(row.responseId, { state: 'pending', outcome: kind, attempts, nextAttemptAt, status: outcome.status ?? null, linkId: outcome.linkId ?? null });
+    const recorded = await store.recordAttempt(row.responseId, { state: 'pending', outcome: kind, attempts, nextAttemptAt, status: outcome.status ?? null, linkId });
     return recorded ? kind : 'skipped';
   }
   return {

@@ -605,10 +605,12 @@ export function createWirtClient({ origin, oauthClientId, callbackUrl, signing, 
      * opaque product completion identity and the completion time. The fresh transport nonce is the signature's own. The
      * link and the signed product account select the Works account; survey answers never leave. Wirt states `accepted`
      * or `replayed` for this exact event with its reward facts; an answer that does not state one of them for this event
-     * is `unreadable`, never inferred. A thrown transport failure means the outcome is unknown.
+     * is `unreadable`, never inferred. Across Works accounts, the separate replay route may only return a retained
+     * earning and its exact event. A producer without that route cannot fall through to ordinary issuance.
+     * A thrown transport failure means the outcome is unknown.
      */
-    async completeParticipation({ linkId, productAccount, completion }) {
-      const path = `/api/wirt/diffdevil/links/${encodeURIComponent(linkId)}/participation-completions`;
+    async completeParticipation({ linkId, productAccount, completion, replayOnly = false }) {
+      const path = `/api/wirt/diffdevil/links/${encodeURIComponent(linkId)}/participation-completions${replayOnly ? '/replay' : ''}`;
       const result = await call(path, { method: 'POST', json: { campaign: completion.campaign, version: completion.version, event_id: completion.eventId, completion_id: completion.completionId, completed_at: completion.completedAt }, account: String(productAccount) });
       if (result.status === 410) return terminal(result, path, productAccount);
       if (result.status === 200 || result.status === 201) {
@@ -616,6 +618,8 @@ export function createWirtClient({ origin, oauthClientId, callbackUrl, signing, 
         try { value = parseJsonBytes(result.bytes); reward = readRewardFacts(value?.reward); }
         catch { return { kind: 'unreadable', status: result.status }; }
         if (value.schema !== 'wirt.participation-result/v1' || !oneOf(value.result, ['accepted', 'replayed']) || value.event_id !== completion.eventId) return { kind: 'unreadable', status: result.status };
+        if (replayOnly && (result.status !== 200 || value.result !== 'replayed' || !reward.id
+          || reward.campaign.key !== completion.campaign || reward.campaign.version !== completion.version)) return { kind: 'unreadable', status: result.status };
         return { kind: value.result, status: result.status, reward };
       }
       if (result.status === 429 || result.status === 503) return { kind: 'unavailable', status: result.status };

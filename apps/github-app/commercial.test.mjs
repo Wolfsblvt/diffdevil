@@ -5,6 +5,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { Miniflare } from 'miniflare';
 import { COMMERCIAL_ROUTES, createGitHubAppWorker } from './app.mjs';
 import { commercialFromEnv, decideProjection } from './commercial.mjs';
@@ -17,7 +18,7 @@ import { createAuthorizationService } from './authorization.mjs';
 import { presentProjection } from '../app/src/lib/manage/works.mjs';
 import { presentCommercialClock } from '../app/src/lib/manage/works.mjs';
 import { loadParticipation } from '../app/src/lib/participation/page.mjs';
-import { createParticipation } from '../app/src/lib/participation/service.mjs';
+import { createParticipation, createParticipationDelivery } from '../app/src/lib/participation/service.mjs';
 import { D1ParticipationStore } from '../app/src/lib/participation/store.mjs';
 import { closeLocalAccount } from '../app/src/lib/manage/account-closure.mjs';
 import { migrationNames } from '../app/qa/seed.mjs';
@@ -139,7 +140,7 @@ function wirtDouble(clock) {
       if (state.establishmentLost > 0) { state.establishmentLost--; throw new TypeError('connection reset'); }
       return respond(201, { stream: { works_account: String(owner), link: { id: intent.link, product_account: { github_user_id: intent.product_account } } } });
     }
-    const match = path.match(/^\/api\/wirt\/diffdevil\/links\/([^/]+)(\/projection|\/reports|\/participation-completions)?$/u);
+    const match = path.match(/^\/api\/wirt\/diffdevil\/links\/([^/]+)(\/projection|\/reports|\/participation-completions(?:\/replay)?)?$/u);
     const link = match && state.links.get(decodeURIComponent(match[1]));
     if (match && !match[2] && method === 'DELETE') {
       if (!owner) return respond(401, {});
@@ -156,6 +157,11 @@ function wirtDouble(clock) {
     if (match[2] === '/participation-completions') {
       const answer = state.completeParticipation?.(JSON.parse(text), link);
       return answer ? respond(201, answer) : respond(409, {});
+    }
+    if (match[2] === '/participation-completions/replay') {
+      if (!state.replayParticipation) return respond(404, {});
+      const answer = state.replayParticipation(JSON.parse(text), link);
+      return answer ? respond(200, answer) : respond(409, {});
     }
     const report = JSON.parse(text);
     // Wirt's report shape: authority is present|absent|unknown, a label only with present authority,
@@ -466,6 +472,110 @@ test('the signed programme flows through binding, a distinct real completion, cl
     assert.equal((await bind(active.component_id)).body.ok, true);
     assert.deepEqual(await source.commercial.flushReports(linkId), ['sent']);
     assert.deepEqual(source.wirt.state.reports.at(-1).bindings.map(binding => [binding.slot, binding.github_org_id, binding.authority]), [[active.component_id, ORG, 'present']]);
+  } finally { await source.runtime.dispose(); }
+});
+
+test('a restored programme completion crosses Works accounts only through an exact replay', async () => {
+  const source = await fixture();
+  try {
+    const { database, commercial, wirt, clock } = source;
+    await source.appStore.migrate(await readFile(resolve('apps/github-app/migrations/0015_participation.sql'), 'utf8'));
+    const establish = async owner => {
+      await link(source, { owner });
+      const current = await source.store.activeLink(USER);
+      assert.equal(current.works_account, String(owner));
+      return current.link_id;
+    };
+    const unlink = () => commercial.unlink({ session: SESSION, method: 'POST', origin: APP });
+    const originalLink = await establish(77);
+    const completedAt = '2027-03-01T06:00:20Z';
+    const seedCompletion = async (campaign, sourceLink = originalLink) => {
+      // Reconstitute the durable outbox and response from a snapshot taken before the delivery attempt.
+      const fact = { campaign, version: 1, event_id: randomUUID(), completion_id: randomUUID(), completed_at: completedAt };
+      await database.batch([
+        database.prepare(`INSERT INTO participation_responses
+          (user_id, campaign_key, campaign_version, response_id, survey, state, started_at, updated_at, completed_at)
+          VALUES (?, ?, 1, ?, 'organisation-v1', 'completed', ?, ?, ?)`)
+          .bind(USER, campaign, fact.completion_id, completedAt, completedAt, completedAt),
+        database.prepare(`INSERT INTO participation_deliveries
+          (response_id, event_id, user_id, campaign_key, campaign_version, completed_at, state, link_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 1, ?, 'pending', ?, ?, ?)`)
+          .bind(fact.completion_id, fact.event_id, USER, campaign, completedAt, sourceLink, completedAt, completedAt)
+      ]);
+      return fact;
+    };
+    const fact = await seedCompletion('synthetic-organisation');
+    const predecessor = { component_id: 'programme-component:1', programme: { key: 'synthetic-programme' }, ends_on: '2027-04-20' };
+    const reward = { id: 2, state: 'available', basis: { kind: 'funded-component', units: 30,
+      campaign: { key: fact.campaign, version: 1, reason: 'Organisation contribution' } },
+    alternatives: [{ key: 'month', kind: 'funded-component', tier: 'Pro', cadence: 'monthly', component_kind: 'paid-subject',
+      capacity_type: 'organisation', name: 'Additional organisation capacity', reason: 'Separate completion reward', standing: 'available' }],
+    component: { component_id: 'reward-component:2', state: 'available', predecessor } };
+    const receipt = result => ({ schema: 'wirt.participation-result/v1', result, event_id: fact.event_id, reward });
+    const store = new D1ParticipationStore(database, { now: () => clock.value });
+    const flush = () => createParticipationDelivery({ store, commercial, now: () => clock.value }).flush({ userId: USER });
+    const requests = () => wirt.state.requests.filter(({ path }) => path.includes('/participation-completions') || path.endsWith('/rewards'));
+    const issued = [];
+    wirt.state.completeParticipation = (completion, link) => {
+      issued.push({ completion, sourceLink: link.id, productAccount: link.productAccount, recipient: link.owner });
+      return receipt('accepted');
+    };
+    assert.deepEqual(await flush(), ['accepted']);
+    assert.deepEqual(issued, [{ completion: fact, sourceLink: originalLink, productAccount: USER, recipient: 77 }]);
+    await database.prepare(`UPDATE participation_deliveries SET state='pending', outcome=NULL, attempts=0,
+      next_attempt_at=NULL, reward_id=NULL, receipt_json=NULL WHERE response_id=?`).bind(fact.completion_id).run();
+    await unlink();
+    const unissued = await seedCompletion('synthetic-unissued');
+    const unrelated = await establish(99);
+
+    // The deployed shape may still lack the paired replay route. It returns 404 before processing either fact.
+    assert.deepEqual(await flush(), ['unavailable', 'unavailable']);
+    assert.deepEqual(requests().slice(-2).map(({ path }) => path), Array(2).fill(`/api/wirt/diffdevil/links/${unrelated}/participation-completions/replay`));
+    assert.equal(issued.length, 1);
+
+    clock.value = '2027-03-01T06:01:20.000Z';
+    wirt.state.replayParticipation = (completion, link) => {
+      const original = issued.find(value => value.completion.event_id === completion.event_id);
+      return original?.recipient === link.owner && original.productAccount === link.productAccount
+        && isDeepStrictEqual(original.completion, completion) ? receipt('replayed') : null;
+    };
+    assert.deepEqual(await flush(), ['link-required', 'link-required']);
+    assert.equal((await store.delivery(fact.completion_id)).receipt, null);
+    assert.equal((await store.delivery(unissued.completion_id)).receipt, null);
+    await unlink();
+
+    // Consolidation moves recipient custody while keeping the event, occurrence, and original source link.
+    issued[0].recipient = 76;
+    const canonical = await establish(76);
+    const result = await flush();
+    assert.deepEqual(result.sort(), ['link-required', 'replayed']);
+    const delivered = await store.delivery(fact.completion_id);
+    assert.equal(delivered.linkId, originalLink);
+    assert.equal(delivered.eventId, fact.event_id);
+    assert.equal(delivered.completedAt, completedAt);
+    assert.equal(delivered.rewardId, '2');
+    assert.equal(delivered.state, 'accepted');
+    assert.equal(delivered.receipt.units, 30);
+    assert.deepEqual(delivered.receipt.component.predecessor, { componentId: predecessor.component_id,
+      programmeKey: predecessor.programme.key, endsOn: predecessor.ends_on });
+    assert.equal((await store.delivery(unissued.completion_id)).state, 'pending');
+    assert.deepEqual(issued, [{ completion: fact, sourceLink: originalLink, productAccount: USER, recipient: 76 }]);
+    const replay = requests().findLast(({ text }) => JSON.parse(text).event_id === fact.event_id);
+    assert.equal(replay.path, `/api/wirt/diffdevil/links/${canonical}/participation-completions/replay`);
+    assert.deepEqual(JSON.parse(replay.text), fact);
+    assert.equal(replay.headers.get('x-wirt-product-account'), String(USER));
+
+    wirt.state.replayParticipation = () => receipt('accepted');
+    const invalidReplay = await commercial.deliverParticipation({ userId: USER, originalLinkId: originalLink,
+      completion: { campaign: fact.campaign, version: fact.version, eventId: fact.event_id, completionId: fact.completion_id, completedAt } });
+    assert.equal(invalidReplay.kind, 'unreadable', 'an issuance-shaped answer cannot confirm recovery');
+    delete wirt.state.replayParticipation;
+
+    const legacy = await seedCompletion('synthetic-legacy-organisation', null);
+    wirt.state.completeParticipation = completion => ({ ...receipt('accepted'), event_id: completion.event_id,
+      reward: { ...reward, basis: { ...reward.basis, campaign: { ...reward.basis.campaign, key: completion.campaign } } } });
+    assert.deepEqual((await flush()).sort(), ['accepted', 'unavailable']);
+    assert.equal((await store.delivery(legacy.completion_id)).linkId, canonical, 'older outbox rows without an original link retain ordinary delivery');
   } finally { await source.runtime.dispose(); }
 });
 

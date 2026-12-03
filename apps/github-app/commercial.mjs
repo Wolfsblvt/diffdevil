@@ -815,24 +815,29 @@ export function createCommercialService({ store, wirt, signing, authorization, p
      * current facts already hold this campaign's reward for the linked Works account (a restore that lost the original
      * event; Wirt issues once per campaign key across its versions);
      * `refused` is Wirt's definite refusal; `unavailable` means Wirt did not process it; `unknown` means it may have.
-     * `link-required` holds delivery until the account is linked again.
+     * `link-required` holds delivery until a link can carry the completion. For a programme completion under a
+     * different Works account, only Wirt's replay-only result can establish continuity of the original event.
      */
     async deliverParticipation({ userId, completion, originalLinkId }) {
       if (!wirt) return { kind: 'unavailable', code: 'E_COMMERCIAL_UNAVAILABLE' };
       const link = await store.activeLink(userId);
       if (!link) return { kind: 'link-required' };
-      if (originalLinkId && originalLinkId !== link.link_id) {
+      let replayOnly = false;
+      if (originalLinkId !== undefined && originalLinkId !== link.link_id) {
         const original = await store.link(originalLinkId);
-        if (original?.product_account !== userId || original.works_account !== link.works_account) return { kind: 'link-required' };
+        if (original?.product_account !== userId) return { kind: 'link-required' };
+        replayOnly = original.works_account !== link.works_account;
       }
       let result;
-      try { result = await wirt.completeParticipation({ linkId: link.link_id, productAccount: link.product_account, completion }); }
+      try { result = await wirt.completeParticipation({ linkId: link.link_id, productAccount: link.product_account, completion, replayOnly }); }
       catch { return { kind: 'unknown', linkId: link.link_id, code: 'E_COMMERCIAL_TRANSPORT' }; }
       if (result.kind === 'ended') {
         await store.endLink(link.link_id, { source: 'wirt-answer', endedAt: result.notice.endedAt });
         return { kind: 'link-required', linkId: link.link_id, ended: true };
       }
       if (result.kind === 'refused') {
+        // A campaign reward on this account cannot establish that it came from this event.
+        if (replayOnly) return { kind: result.status === 404 ? 'unavailable' : 'link-required', linkId: link.link_id, status: result.status };
         let current;
         try { current = await wirt.rewards({ linkId: link.link_id, productAccount: link.product_account }); } catch { current = undefined; }
         const reward = current?.kind === 'rewards' ? current.rewards.find(value => value?.available !== false && value?.campaign?.key === completion.campaign) : undefined;
