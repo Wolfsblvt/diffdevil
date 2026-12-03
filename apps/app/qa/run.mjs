@@ -143,7 +143,7 @@ async function startWorker(entitlement, state = STATE, extra = {}) {
 ──── pass ${entitlement ? 'with entitlement fixture' : 'without entitlement'} ────
 `;
   await freePort(APP_PORT);
-  worker = spawn(process.execPath, [resolve('tools/run-wrangler.mjs'), 'dev', '--config', CONFIG, '--local', '--persist-to', state, '--ip', '127.0.0.1', '--port', String(APP_PORT), '--show-interactive-dev-session=false', ...workerVars(entitlement, extra)], { cwd: resolve('.'), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } });
+  worker = spawn(process.execPath, [resolve('tools/run-wrangler.mjs'), 'dev', '--config', CONFIG, '--local', '--persist-to', state, '--ip', '127.0.0.1', '--port', String(APP_PORT), '--show-interactive-dev-session=false', ...workerVars(entitlement, extra)], { cwd: resolve('.'), detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } });
   worker.stdout.on('data', chunk => { workerLog += chunk; });
   worker.stderr.on('data', chunk => { workerLog += chunk; });
   let last = '';
@@ -161,9 +161,24 @@ function listenersOn(port) {
   const out = spawnSync('netstat', ['-ano'], { encoding: 'utf8', windowsHide: true }).stdout ?? '';
   return [...new Set(out.split(/\r?\n/u).filter(line => line.includes(`:${port} `) && /LISTENING/u.test(line)).map(line => line.trim().split(/\s+/u).at(-1)))];
 }
-function killTree(pid) {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  else { try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ } }
+function killWindowsProcessTree(pid) {
+  spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+}
+function processGroupExists(pid) {
+  try { process.kill(-Number(pid), 0); return true; }
+  catch (error) { if (error?.code === 'ESRCH') return false; throw error; }
+}
+function signalWorkerGroup(pid, signal) {
+  try { process.kill(-Number(pid), signal); }
+  catch (error) { if (error?.code !== 'ESRCH') throw error; }
+}
+async function waitForWorkerGroupToStop(pid, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (processGroupExists(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return true;
 }
 async function freePort(port) {
   let pids = [];
@@ -175,10 +190,21 @@ async function freePort(port) {
   throw new Error(`Port ${port} is still held by PID(s) ${pids.join(', ')}; choose a different DIFFDEVIL_APP_QA_PORT or stop the listener only if you own it.`);
 }
 async function stopWorker() {
-  if (worker && worker.exitCode === null) {
-    const exited = once(worker, 'exit');
-    killTree(worker.pid);
-    await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 8000))]);
+  if (worker) {
+    if (process.platform === 'win32') {
+      if (worker.exitCode === null) {
+        const exited = once(worker, 'exit');
+        killWindowsProcessTree(worker.pid);
+        await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 8000))]);
+      }
+    } else {
+      // Wrangler's workerd child inherits this isolated group and outlives the wrapper if only its PID is signalled.
+      signalWorkerGroup(worker.pid, 'SIGTERM');
+      if (!await waitForWorkerGroupToStop(worker.pid)) {
+        signalWorkerGroup(worker.pid, 'SIGKILL');
+        if (!await waitForWorkerGroupToStop(worker.pid)) throw new Error(`Worker process group ${worker.pid} did not stop after SIGKILL.`);
+      }
+    }
   }
   // The next pass must not be answered by a survivor.
   await freePort(APP_PORT);

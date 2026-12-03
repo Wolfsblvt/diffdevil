@@ -36,6 +36,7 @@ function launch(resourcePersistencePath) {
         ...(request.body ? { body: await request.text() } : {}) });
     },
     bindings: { ...options.bindings, APP_ORIGIN: origin, APP_SEAL_KEY: 'fixture-seal-key-with-enough-length',
+      ...(target.name === 'staging' ? { APP_STAGING_INSTALLATION_ACCOUNT_IDS: JSON.stringify([7001]) } : {}),
       GITHUB_OAUTH_CLIENT_ID: 'fixture-client', GITHUB_OAUTH_CLIENT_SECRET: 'fixture-secret-private',
       GITHUB_API_BASE: 'http://github.invalid', GITHUB_OAUTH_BASE: 'http://github.invalid' }
   }), resourcePersistencePath });
