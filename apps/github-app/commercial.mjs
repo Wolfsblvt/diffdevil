@@ -582,18 +582,21 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       validOrigin(origin, origins, method);
       const viewer = await actor(session);
       const initial = await store.activeLink(viewer.userId);
-      if (hasFundedPurpose(initial) && !initial.restored_at && programmeRelatedSlot(plannedProjection(initial), slot)
-        && await pullCurrent(initial, { requireCurrent: true }) !== 'current') throw refusal('E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
+      const programmeSlot = programmeRelatedSlot(plannedProjection(initial), slot);
+      if (programmeSlot && hasFundedPurpose(initial) && !initial.restored_at
+        && await pullCurrent(initial, { requireCurrent: true }) !== 'current') throw refusal('E_COMMERCIAL_PROGRAMME_UNCONFIRMED', 409);
       for (let attempt = 0; attempt < 3; attempt++) {
         const link = await store.activeLink(viewer.userId);
         const projection = plannedProjection(link);
         if (!link || link.link_id !== initial?.link_id || !projection || !orderOf(link)) throw refusal('E_COMMERCIAL_NOT_LINKED', 404);
         if (!hasFundedPurpose(link) || link.restored_at) throw refusal('E_COMMERCIAL_NOT_FUNDED', 409);
-        if (!componentSlotAllows(projection, slot)) throw refusal('E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
+        const projectedSlot = projection.benefits.organisation_capacity.find(value => value.slot === slot);
+        if (!projectedSlot || !componentSlotAllows(projection, slot)) {
+          throw refusal(programmeSlot ? 'E_COMMERCIAL_PROGRAMME_SLOT_UNAVAILABLE' : 'E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
+        }
         // Binding is not an implicit reconnect. Use the same service preference and current grant
         // as every later organisation encounter, while the browser only establishes the owner.
         const authority = await authorization.observeOrganisationAuthority({ userId: viewer.userId, organisationId });
-        if (!projection.benefits.organisation_capacity.some(value => value.slot === slot)) throw refusal('E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
         const [bindings, refusals, existing] = await Promise.all([store.bindings(link.link_id), store.refusals(link.link_id), store.binding(organisationId)]);
         const stream = { worksAccount: link.works_account };
         let change, outcome;

@@ -407,6 +407,10 @@ test('the signed programme flows through binding, a distinct real completion, cl
     assert.equal(await service.complete(await submit()), 'activity-unavailable');
     assert.equal((await bind(programme.component_id)).body.code, 'organisation-already-bound');
     assert.equal((await source.commercial.unbind({ session, method: 'POST', origin: APP, organisationId: ORG })).body.ok, true);
+    source.wirt.state.down = true;
+    await assert.rejects(bind(programme.component_id), { code: 'E_COMMERCIAL_PROGRAMME_UNCONFIRMED' });
+    assert.deepEqual(await source.store.bindings(linkId), []);
+    source.wirt.state.down = false;
     assert.equal((await bind(programme.component_id)).body.ok, true);
     assert.deepEqual(await source.commercial.flushReports(linkId), ['sent']);
     assert.deepEqual(source.wirt.state.reports.at(-1).bindings.map(binding => [binding.slot, binding.github_org_id, binding.authority]), [[programme.component_id, ORG, 'present']]);
@@ -451,6 +455,7 @@ test('the signed programme flows through binding, a distinct real completion, cl
       organisation_capacity: [...advanced.benefits.organisation_capacity, grant(active)], funded_components: [{ ...programme, state: 'ended', funded: false }, active],
       participation_rewards: [{ ...reward, state: 'active', component: active }] } });
     assert.deepEqual(await source.store.bindings(linkId), []);
+    await assert.rejects(bind(programme.component_id), { code: 'E_COMMERCIAL_PROGRAMME_SLOT_UNAVAILABLE' });
     const unbound = await activityCard();
     assert.equal(unbound.bind, true);
     assert.match(unbound.title, /Active unbound/u);
