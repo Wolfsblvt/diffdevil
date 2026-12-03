@@ -107,6 +107,7 @@ const modules = ['entry.mjs', ...chunks].map(path => ({ type: 'ESModule', path: 
 const local = new Miniflare(convertV4MiniflareOptions({ ...workerOptions, name: 'works-entry', modules, modulesRoot,
   d1Databases: { APP_DB: randomUUID() }, outboundService: outbound,
   bindings: { ...built.workerOptions.bindings, APP_ORIGIN: APP, APP_SEAL_KEY: 'fixture-seal-key-with-enough-length',
+    ...(target.name === 'staging' ? { APP_STAGING_INSTALLATION_ACCOUNT_IDS: JSON.stringify([7001]) } : {}),
     GITHUB_OAUTH_CLIENT_ID: 'fixture-client', GITHUB_OAUTH_CLIENT_SECRET: 'fixture-secret-private',
     GITHUB_API_BASE: 'http://github.invalid', GITHUB_OAUTH_BASE: 'http://github.invalid',
     WIRT_ORIGIN: WORKS, WIRT_OAUTH_CLIENT_ID: 'fixture-works-client', WIRT_LINK_CALLBACK_URL: CALLBACK,
