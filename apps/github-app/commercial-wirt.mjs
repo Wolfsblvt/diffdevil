@@ -13,6 +13,7 @@ export const WIRT_SCOPE = 'wirt.link';
 export const WIRT_BODY_LIMIT = 65_536;
 export const WIRT_SKEW_SECONDS = 300;
 export const WIRT_NONCE_MS = 10 * 60_000;
+export const PAID_AWAITING_ACTIVATION = 'paid-awaiting-activation';
 const REQUEST_TIMEOUT_MS = 5_000;
 const KEY_IDS = new Set(['current', 'previous']);
 const encoder = new TextEncoder();
@@ -142,7 +143,7 @@ function readOrder(value) {
 }
 
 function readCommercial(value) {
-  shape(object(value) && oneOf(value.standing, ['first-payment-pending', 'funded', 'renewal-in-grace', 'ended'])
+  shape(object(value) && oneOf(value.standing, ['first-payment-pending', 'funded', 'renewal-in-grace', 'ended', PAID_AWAITING_ACTIVATION])
     && oneOf(value.tier, ['pro', 'business']) && oneOf(value.cadence, ['monthly', 'annual'])
     && object(value.period) && date(value.period.started_on) && date(value.period.ends_on)
     && oneOf(value.renewal_preference, ['automatic', 'manual']) && oneOf(value.cancellation_intent, ['none', 'at-period-end'])
@@ -150,7 +151,11 @@ function readCommercial(value) {
     && (value.ended === null || (object(value.ended) && date(value.ended.on) && typeof value.ended.reason === 'string' && oneOf(value.ended.earlier_attempt, ['none', 'unresolved'])))
     && (value.next_renewal === null || (object(value.next_renewal) && date(value.next_renewal.on) && Number.isSafeInteger(value.next_renewal.total_cents)
       && value.next_renewal.total_cents >= 0 && typeof value.next_renewal.currency === 'string' && typeof value.next_renewal.tax_inclusive === 'boolean')));
-  readPaidContinuation(value.paid_continuation);
+  const continuation = readPaidContinuation(value.paid_continuation);
+  const waiting = continuation?.state === PAID_AWAITING_ACTIVATION;
+  // Preceding coverage can still be funded. Once it ends, the outer waiting standing needs the same payment fact.
+  if (value.standing === PAID_AWAITING_ACTIVATION) shape(waiting);
+  if (waiting) shape(value.next_renewal === null && oneOf(value.standing, ['funded', PAID_AWAITING_ACTIVATION]));
 }
 
 /** Wirt's public queued-term contract. Missing legacy facts are unknown, never a new entitlement or a price. */
@@ -158,12 +163,17 @@ export function readPaidContinuation(value) {
   if (value === undefined || value === null) return null;
   const commercialDate = value => date(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
     && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
-  shape(object(value) && oneOf(value.state, ['paid-awaiting-start', 'benefit-awaiting-start', 'needs-reconciliation'])
+  shape(object(value) && oneOf(value.state, ['paid-awaiting-start', 'benefit-awaiting-start', 'needs-reconciliation', PAID_AWAITING_ACTIVATION])
     && commercialDate(value.confirmed_on) && oneOf(value.funding, ['paid', 'benefit']) && value.tier === 'pro'
-    && oneOf(value.cadence, ['monthly', 'annual']) && object(value.period)
-    && commercialDate(value.period.started_on) && commercialDate(value.period.ends_on) && value.period.started_on < value.period.ends_on);
-  return { state: value.state, confirmedOn: value.confirmed_on, funding: value.funding, tier: value.tier,
-    cadence: value.cadence, period: { started_on: value.period.started_on, ends_on: value.period.ends_on } };
+    && oneOf(value.cadence, ['monthly', 'annual']));
+  const facts = { state: value.state, confirmedOn: value.confirmed_on, funding: value.funding, tier: value.tier, cadence: value.cadence };
+  if (value.state === PAID_AWAITING_ACTIVATION) {
+    shape(value.funding === 'paid' && value.period === null);
+    return { ...facts, period: null };
+  }
+  const period = value.period;
+  shape(object(period) && commercialDate(period.started_on) && commercialDate(period.ends_on) && period.started_on < period.ends_on);
+  return { ...facts, period: { started_on: period.started_on, ends_on: period.ends_on } };
 }
 
 function readBenefits(value, schema) {

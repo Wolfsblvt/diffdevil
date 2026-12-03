@@ -348,10 +348,24 @@ contract: `state` (`paid-awaiting-start`, `benefit-awaiting-start`, or
 and provenance are excluded. Missing legacy data remains unknown. Malformed
 continuations refuse a new projection, preserving the last applied state.
 
+Both signed projection versions also accept `paid-awaiting-activation`, the
+confirmed-payment state with `funding: paid`, `period: null` and
+`commercial.next_renewal: null`. A funded outer standing keeps the preceding
+beta or gift coverage on its supplied dates while that coverage is current.
+Once it ends, the producer sends the same waiting state as the outer standing.
+Manage then shows Free, the preceding period and the confirmed payment with its
+start still pending. The waiting continuation supplies no new entitlement,
+dated term or renewal. An outer waiting standing requires the matching
+continuation. A waiting continuation alongside a dated renewal or any other
+outer standing refuses the projection.
+
 Manage places the queued period beside current coverage and the producer's
 `next_renewal`. It does not compute an anchor, amount, payment result or entitlement,
 and does not activate a future period from the App's clock. Wirt supplies the
-following renewal and performs activation. A reconciliation state stays explicit;
+following renewal and performs activation. A newer funded projection replaces
+the waiting state with the full term from the actual commercial start day.
+Waiting and activated projections use the same stream ordering, replay and
+application reports, with report occurrence on the real clock. A reconciliation state stays explicit;
 Works' existing plan and benefits pages retain detail and confirmation. Local
 signed-message/D1 and browser qualification establish this consumer boundary,
 separately from installed Wirt/App compatibility or real commercial use.

@@ -734,6 +734,123 @@ test('authenticated status preserves queued coverage without activating it or di
   } finally { await source.runtime.dispose(); }
 });
 
+test('signed paid waiting preserves preceding coverage and applies only the authoritative annual start', async t => {
+  for (const schema of ['v1', 'v2']) await t.test(schema, async () => {
+    const source = await fixture();
+    try {
+      const { appStore, commercial, store, wirt, clock } = source;
+      await link(source, { owner: 77 });
+      const linkId = (await store.activeLink(USER)).link_id;
+      await appStore.recordLifecycle({ installationId: 11, action: 'created', addedRepositories: [21], removedRepositories: [] });
+      await appStore.recordInstallationAccount(11, ORG);
+      const status = async () => (await commercial.status({ session: SESSION })).body;
+      const entitlement = repositoryId => commercial.entitlement({ repositoryId, actor: { userId: USER } });
+      const paid = { state: 'paid-awaiting-activation', confirmed_on: '2027-03-01', funding: 'paid',
+        tier: 'pro', cadence: 'annual', period: null };
+      const window = { started_on: '2027-03-01', until: '2027-03-31' };
+      const access = schema === 'v1' ? window : { ...window, real_started_at: '2027-02-28T00:00:00Z', real_until: '2027-03-01T06:02:20Z' };
+      const betaHistory = { id: 17, kind: 'beta', product: 'diffdevil', tier: 'pro', promised_units: 30,
+        original_window: window, access_windows: [access], current_access: null, remaining_units: 0 };
+      const giftPeriod = { started_on: '2027-03-31', ends_on: '2027-05-01' };
+      const timed = (version, ordinaryDay, realMinute) => {
+        clock.value = schema === 'v1' ? `${ordinaryDay}T06:00:20.000Z` : `2027-03-01T06:${realMinute}:20.000Z`;
+        const value = projection({ linkId, version });
+        value.schema = `wirt.benefit-projection/${schema}`;
+        value.generated_at = clock.value;
+        if (schema === 'v2') value.commercial_clock = {
+          offset_seconds: (Date.parse(ordinaryDay) - Date.parse('2027-03-01')) / 1000, effective_at: clock.value
+        };
+        value.benefits.commercial_timezone = 'Europe/Berlin';
+        value.benefits.beta_grants = [betaHistory];
+        return value;
+      };
+      const apply = async value => {
+        const response = await push(source, value);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { ok: true, result: 'apply' });
+        assert.deepEqual(wirt.state.reports.at(-1).applied, { ...value.order, result: 'applied', reason: null, at: clock.value });
+        assert.equal((await store.latestReport(linkId)).state, 'sent');
+        const current = await status();
+        assert.deepEqual(current.order, value.order);
+        assert.deepEqual(current.commercialClock, value.commercial_clock ?? null);
+        return current;
+      };
+
+      const beta = timed(1, '2027-03-02', '01');
+      Object.assign(beta.commercial, { period: { started_on: window.started_on, ends_on: window.until },
+        paid_continuation: paid, next_renewal: null });
+      beta.benefits.grants = [{ kind: 'beta', until: window.until }];
+      beta.benefits.beta_grants = [{ ...betaHistory, current_access: access }];
+      const duringBeta = await apply(beta);
+      assert.deepEqual(duringBeta.betaGrants[0].current_access, access);
+      assert.equal(await entitlement(null), 'pro');
+      assert.equal((await bindRequest(source, { action: 'bind', slot: 'slot-included', organisationId: ORG })).status, 200);
+
+      const gift = timed(2, '2027-03-31', '02');
+      Object.assign(gift.commercial, { period: giftPeriod, paid_continuation: paid, next_renewal: null });
+      gift.benefits.grants = [{ kind: 'gift', until: giftPeriod.ends_on }];
+      const duringGift = await apply(gift);
+      const giftView = presentProjection(duringGift);
+      assert.equal(giftView.planName, 'Pro');
+      assert.ok(giftView.rows.some(row => row.term === 'Funded through' && row.value === '30 Apr 2027'));
+      assert.ok(giftView.rows.some(row => row.term === 'Funded by' && row.value === 'A gift, through 30 Apr 2027'));
+      assert.ok(giftView.rows.some(row => row.term === 'Paid term awaiting activation' && row.value === 'Pro · Annual'));
+      assert.ok(!giftView.rows.some(row => row.term === 'Next renewal'));
+      assert.equal(await entitlement(21), 'pro');
+
+      const waiting = timed(3, '2027-05-01', '03');
+      Object.assign(waiting.commercial, { standing: paid.state, period: giftPeriod, paid_continuation: paid, next_renewal: null });
+      waiting.benefits.organisation_capacity = [];
+      const gap = await apply(waiting);
+      assert.equal(gap.plan, 'free');
+      assert.deepEqual(gap.commercial.period, giftPeriod);
+      assert.deepEqual(gap.commercial.paidContinuation, { state: paid.state, confirmedOn: paid.confirmed_on, funding: 'paid',
+        tier: 'pro', cadence: 'annual', period: null });
+      assert.deepEqual(gap.betaGrants[0], betaHistory);
+      assert.equal(await entitlement(null), 'free');
+      assert.equal(await entitlement(21), 'free');
+      assert.equal(await store.binding(ORG), null);
+      assert.deepEqual(wirt.state.reports.at(-1).bindings, []);
+      assert.equal(presentProjection(gap).planName, 'Free');
+      assert.ok(presentProjection(gap).rows.some(row => row.term === 'Previous coverage' && row.value === '31 Mar 2027 through 30 Apr 2027'));
+      assert.ok(!presentProjection(gap).rows.some(row => row.term === 'Next renewal' || row.term === 'Funded through'));
+
+      const reportCount = wirt.state.reports.length;
+      for (const invalid of [
+        { standing: 'renewal-in-grace', grace: { renewal: 'renewing' } },
+        { paid_continuation: null },
+        { paid_continuation: { ...paid, state: 'paid-awaiting-start', period: giftPeriod } },
+        { paid_continuation: { ...paid, funding: 'benefit' } },
+        { paid_continuation: { ...paid, period: giftPeriod } },
+        { next_renewal: { on: '2028-05-04', total_cents: 9000, currency: 'EUR', tax_inclusive: true } }
+      ]) {
+        const bad = { ...waiting, order: { epoch: 1, version: 4 }, commercial: { ...waiting.commercial, ...invalid } };
+        assert.equal((await push(source, bad)).status, 422);
+      }
+      assert.equal(wirt.state.reports.length, reportCount);
+      assert.deepEqual(await (await push(source, waiting)).json(), { ok: true, result: 'no-op' });
+      assert.deepEqual(await (await push(source, gift)).json(), { ok: true, result: 'not-applied' });
+      assert.deepEqual(await status(), gap);
+      assert.deepEqual(wirt.state.reports.at(-1).applied, { epoch: 1, version: 3, result: 'applied', reason: null, at: waiting.generated_at });
+
+      const activated = timed(4, '2027-05-04', '04');
+      const paidPeriod = { started_on: '2027-05-04', ends_on: '2028-05-04' };
+      Object.assign(activated.commercial, { cadence: 'annual', period: paidPeriod, paid_continuation: null,
+        next_renewal: { on: paidPeriod.ends_on, total_cents: 9000, currency: 'EUR', tax_inclusive: true } });
+      assert.equal(await entitlement(null), 'free', 'reaching the eventual start day alone supplies no access');
+      const active = await apply(activated);
+      assert.deepEqual(active.commercial.period, paidPeriod);
+      assert.equal(active.commercial.paidContinuation, null);
+      assert.deepEqual(active.betaGrants[0], betaHistory);
+      assert.ok(presentProjection(active).rows.some(row => row.term === 'Funded through' && row.value === '3 May 2028'));
+      assert.equal(await entitlement(null), 'pro');
+      assert.deepEqual(await (await push(source, waiting)).json(), { ok: true, result: 'not-applied' });
+      assert.deepEqual(await status(), active);
+      assert.equal(wirt.state.reports.at(-1).applied.version, 4);
+    } finally { await source.runtime.dispose(); }
+  });
+});
+
 test('null commercial requires confirmed empty coverage or readable queued or expired components', () => {
   const component = { component_id: 'reward-component:1', funding: 'participation-reward', component_kind: 'paid-subject', capacity_type: 'organisation',
     name: 'Additional organisation slot', reason: 'Community contribution', state: 'queued', starts_on: null, ends_on: null, application_deadline: '2027-04-08T00:00:00Z' };

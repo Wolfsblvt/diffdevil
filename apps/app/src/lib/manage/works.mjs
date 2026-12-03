@@ -6,7 +6,7 @@
  * display-only figure Works supplies. No grace length or countdown is invented; supplied component dates stay visible.
  */
 
-import { commercialNow } from '../../../../github-app/commercial-wirt.mjs';
+import { commercialNow, PAID_AWAITING_ACTIVATION } from '../../../../github-app/commercial-wirt.mjs';
 
 /** TEST context for commercial dates; real observations and activity are explicitly separate. */
 export function presentCommercialClock(status, realNow) {
@@ -86,6 +86,7 @@ export function projectionKey(status) {
       && Array.isArray(status.participationRewards) && status.participationRewards.length === 0 ? 'no-coverage' : 'reward-only';
   }
   if (commercial.standing === 'first-payment-pending') return 'first-payment';
+  if (commercial.standing === PAID_AWAITING_ACTIVATION) return PAID_AWAITING_ACTIVATION;
   if (commercial.standing === 'ended') return commercial.ended?.earlier_attempt === 'unresolved' ? 'ended-unresolved' : 'ended';
   if (commercial.standing === 'renewal-in-grace') return { 'payment-due': 'overdue', renewing: 'renewing', 'not-yet-invoiced': 'preparing', unresolved: 'checking' }[commercial.grace?.renewal] ?? 'checking';
   const change = (status.pending ?? []).find(entry => entry?.kind === 'plan-change' && typeof entry.target === 'string');
@@ -99,6 +100,7 @@ export function presentProjection(status, { works, ended = false } = {}) {
   const key = projectionKey(status);
   const commercial = status?.commercial ?? null;
   const continuation = commercial?.paidContinuation ?? null;
+  const activationPending = continuation?.state === PAID_AWAITING_ACTIVATION;
   const tier = tierLabel(commercial?.tier ?? status?.plan);
   const total = formatMoney(commercial?.nextRenewal);
   const renewsOn = fmtDay(commercial?.nextRenewal?.on);
@@ -113,7 +115,7 @@ export function presentProjection(status, { works, ended = false } = {}) {
   const banner = (tone, icon, title, text, action = null) => ({ tone, icon, title, text, action });
   const rows = [];
   let head = null;
-  const planName = ['ended', 'ended-unresolved', 'free'].includes(key) ? 'Free' : tier;
+  const planName = ['ended', 'ended-unresolved', 'free', PAID_AWAITING_ACTIVATION].includes(key) ? 'Free' : tier;
   let planSub = commercial ? `${cadenceWord(commercial.cadence) ?? 'Subscription'}${paidSlots ? ` · with ${paidSlots} additional ${paidSlots === 1 ? 'organisation' : 'organisations'}` : ''}${total ? ` · ${total} ${perWord(commercial.cadence)}${commercial.nextRenewal?.tax_inclusive ? ', tax included' : ''}` : ''}` : '';
   if (continuation) planSub = commercial.standing === 'first-payment-pending' ? 'Awaiting current payment confirmation'
     : commercial.standing === 'ended' ? 'Previous coverage' : 'Current coverage';
@@ -123,6 +125,12 @@ export function presentProjection(status, { works, ended = false } = {}) {
     case 'linking': head = banner('info', 'clock', 'Linked to Wolfsblvt Works', 'Works has not sent this account\'s plan yet. It appears here as soon as Works confirms it; you don\'t need to refresh.'); planSub = 'Waiting for Works'; rows.push({ term: 'Status', value: 'Waiting for Works\' first answer' }); break;
     case 'reconciling': head = banner('info', 'clock', 'Your plan is being checked with Works', 'The App was restored from a backup, so Works-funded benefits are held until Works confirms the current plan. Nothing is charged by this.'); rows.push({ term: 'Status', value: 'Reconciling', sub: 'Premium features pause until Works answers' }); break;
     case 'first-payment': head = banner('info', 'clock', 'Your first payment is being confirmed', `${tier} starts here once Wolfsblvt Works confirms it. Coming back from the payment page doesn't confirm it. You don't need to pay again or refresh.`); rows.push({ term: 'Status', value: 'Waiting for confirmation', sub: `${tier} features aren't on yet` }, organisations); break;
+    case PAID_AWAITING_ACTIVATION:
+      head = banner('info', 'clock', 'Your payment is confirmed', `Free is active while your paid ${tier} term awaits activation at Wolfsblvt Works.`);
+      planSub = 'Managed labels, checks and basic history';
+      rows.push({ term: 'Previous coverage', value: `${fmtDay(commercial.period.started_on)} through ${fundedThrough}` });
+      if (protection) rows.push(protection);
+      break;
     case 'renewing': rows.push({ term: 'Renewal', value: 'Renewing', sub: `Works is collecting the renewal${renewsOn ? ` from ${renewsOn}` : ''}${total ? ` · ${total}` : ''}` }, organisations, ...(protection ? [protection] : [])); break;
     case 'preparing': rows.push({ term: 'Renewal', value: 'Being prepared', sub: `The renewal${renewsOn ? ` from ${renewsOn}` : ''} is being prepared${total ? ` · ${total}` : ''}` }, organisations, ...(protection ? [protection] : [])); break;
     case 'checking': head = banner('info', 'clock', 'Your renewal is being checked', `Works is confirming the payment for your renewal. It isn't paid or failed yet. ${tier} stays on meanwhile.`); rows.push({ term: 'Renewal', value: 'Being checked', sub: `Renewal${renewsOn ? ` from ${renewsOn}` : ''}${total ? ` · ${total}` : ''}` }, organisations, ...(protection ? [protection] : [])); break;
@@ -133,8 +141,10 @@ export function presentProjection(status, { works, ended = false } = {}) {
     case 'ended-unresolved': head = banner('info', 'clock', `${tier} ended while an earlier payment is being confirmed`, `If that payment went through in time, ${tier} comes back automatically. You don't need to pay again now.`); rows.push({ term: 'Ended', value: fmtDay(commercial.ended?.on) ?? '—', sub: 'An earlier payment is still being confirmed' }, { term: 'Now', value: 'Free' }); break;
     default:
       rows.push({ term: 'Funded through', value: fundedThrough ?? '—' });
-      if (commercial?.renewalPreference === 'manual') rows.push({ term: 'Next renewal', value: renewsOn ? `${total ? `${total} ` : ''}on ${renewsOn}` : '—', sub: 'Renewed manually at Works' });
-      else rows.push({ term: 'Next renewal', value: renewsOn ? `${total ? `${total} ` : ''}on ${renewsOn}` : '—', sub: `Renews automatically · ${tier}${paidSlots ? ` + ${paidSlots} additional ${paidSlots === 1 ? 'organisation' : 'organisations'}` : ''}` });
+      if (!activationPending) {
+        if (commercial?.renewalPreference === 'manual') rows.push({ term: 'Next renewal', value: renewsOn ? `${total ? `${total} ` : ''}on ${renewsOn}` : '—', sub: 'Renewed manually at Works' });
+        else rows.push({ term: 'Next renewal', value: renewsOn ? `${total ? `${total} ` : ''}on ${renewsOn}` : '—', sub: `Renews automatically · ${tier}${paidSlots ? ` + ${paidSlots} additional ${paidSlots === 1 ? 'organisation' : 'organisations'}` : ''}` });
+      }
       rows.push(organisations);
       if (protection) rows.push(protection);
   }
@@ -159,7 +169,12 @@ export function presentProjection(status, { works, ended = false } = {}) {
     rows.push({ term: component.name, value: componentStates[component.state] ?? 'Unknown', sub: [component.reason, start, term].filter(Boolean).join(' · ') });
   }
   // Queued coverage is display-only: only Wirt can activate it or establish the following renewal.
-  if (continuation) {
+  if (activationPending) {
+    const coverage = rows.findIndex(row => ['Funded through', 'Previous coverage'].includes(row.term));
+    rows.splice(coverage + 1, 0, { term: 'Paid term awaiting activation',
+      value: `${tierLabel(continuation.tier)} · ${cadenceWord(continuation.cadence)}`,
+      sub: `Payment confirmed at Works on ${fmtDay(continuation.confirmedOn)}. Start date pending.` });
+  } else if (continuation) {
     const held = continuation.state === 'needs-reconciliation';
     const queued = { term: held ? 'Continuation' : continuation.funding === 'paid' ? 'Paid period queued' : 'Funded period queued',
       value: `${tierLabel(continuation.tier)} · ${cadenceWord(continuation.cadence)}`,
@@ -176,7 +191,7 @@ export function presentProjection(status, { works, ended = false } = {}) {
   // A grant names what funds the current period; a confirmed continuation is a separate future fact.
   // Its `until` is the end date Works sends, like the period's `ends_on`, so both read as the last funded day.
   const grantWord = kind => ({ gift: 'A gift', beta: 'Beta access' })[kind] ?? 'Funded access';
-  for (const grant of grants) rows.push({ term: 'Funded by', value: `${grantWord(grant.kind)}, through ${dayBefore(grant.until) ?? '—'}`,
+  for (const grant of grants) rows.push({ term: key === PAID_AWAITING_ACTIVATION ? 'Previously funded by' : 'Funded by', value: `${grantWord(grant.kind)}, through ${dayBefore(grant.until) ?? '—'}`,
     sub: continuation ? 'Grant reported by Works; continuation shown separately.'
       : commercial?.renewalPreference === 'manual' ? 'No charge and no card. Nothing renews automatically; continuing with Pro is your choice at Works.' : 'No charge until then. Renewal after it is set at Works.' });
   const slotBanners = slotEnding.map(slot => {

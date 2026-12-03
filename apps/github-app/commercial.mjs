@@ -61,6 +61,7 @@ export function planForLink(link) {
   if (link?.state === 'active' && link.restored_at) return 'unknown';
   const projection = plannedProjection(link);
   if (!link || link.state !== 'active' || !projection) return 'free';
+  // Only Wirt's applied standing can fund access. A paid continuation can coexist with earlier funded coverage.
   return PREMIUM_STANDINGS.has(projection.commercial?.standing) ? projection.commercial.tier : 'free';
 }
 
