@@ -11,7 +11,7 @@ actually proves. Local Windows execution, live GitHub and publication are differ
 
 Use a current patched Node.js **22.23.4+ on the 22 line or 24.22.1+ on the 24 line**
 and npm for source builds, including the website, manual and App toolchains.
-Astro 7.4.4 and the isolated manual dependency graph require Node >=22.23.4;
+Astro 7.4.7 and the isolated manual dependency graph require Node >=22.23.4;
 `apps/manual/package.json` declares that manual-build floor. The published CLI/library retains its independent
 Node **22 or later** runtime contract. Local comparisons also require Git. An earlier
 native pass on the pre-floor candidate exercised Windows 11 with Node **24.19.0**,
@@ -312,7 +312,7 @@ and exact current [Qualification](qualification.md).
 
 ## Public-manual toolchain and qualification
 
-The manual uses an isolated supported peer graph: Astro 7.4.4,
+The manual uses an isolated supported peer graph: Astro 7.4.7,
 Starlight 0.42.7 and the source-only `@wolfsblvt/starlight-works` package from
 `Wolfsblvt/starlight-works@22d4567006ec7a33d890fab2f3d3515332498a90`.
 `npm --prefix apps/manual run toolchain` fetches that exact source and invokes its
