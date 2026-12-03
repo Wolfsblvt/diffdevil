@@ -138,6 +138,10 @@ export async function queuedCoverageJourney({ page, go, check, shot, ORIGIN }) {
   check('paid waiting: the Free comparison describes current coverage accurately',
     /Your current coverage keeps its dates/u.test(await page.locator('[data-compare]').innerText()));
   await shot('paid-awaiting-activation-current-gift');
+  await go('/manage');
+  const giftOverview = await page.locator('[data-plan-band] .m-planname').innerText();
+  check('paid waiting: Overview keeps the currently funded Pro cadence while the later annual term waits',
+    /^Pro\b/u.test(giftOverview) && /Monthly/u.test(giftOverview) && !/Annual|paid-awaiting-activation/u.test(giftOverview), giftOverview);
 
   const gap = structuredClone(fundedWait);
   gap.order.version = 10;
@@ -156,6 +160,14 @@ export async function queuedCoverageJourney({ page, go, check, shot, ORIGIN }) {
   check('paid waiting: the gap view fits compact desktop width',
     await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
   await shot('paid-awaiting-activation-free-gap');
+  await go('/manage');
+  const gapOverview = await page.locator('[data-plan-band] .m-planname').innerText();
+  check('paid waiting: Overview shows active Free/basic operation and explains the confirmed payment is waiting to start',
+    /^Free\b/u.test(gapOverview)
+      && /Managed labels, checks and basic history/u.test(gapOverview)
+      && /Payment confirmed · start pending/u.test(gapOverview)
+      && !/Annual|paid-awaiting-activation/u.test(gapOverview), gapOverview);
+  await shot('paid-awaiting-activation-overview');
 
   const active = { ...projection(11, null), schema: advanced.schema, commercial_clock: advanced.commercial_clock };
   Object.assign(active.commercial, { cadence: 'annual', period: { started_on: '2027-05-04', ends_on: '2028-05-04' },
