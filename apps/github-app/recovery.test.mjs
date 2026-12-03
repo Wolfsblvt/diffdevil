@@ -17,6 +17,7 @@ import { D1HistoryJobStore, runHistoryJob } from './history-jobs.mjs';
 import { record, patch, base, head } from './analytical-data.fixtures.mjs';
 import { describeJob } from '../app/src/lib/manage/jobs.mjs';
 import { closeLocalAccount } from '../app/src/lib/manage/account-closure.mjs';
+import { prepareCurrentImageRecovery } from './current-recovery.mjs';
 
 const point = { id: 'sanitized-point', capturedAt: '2026-10-01T00:00:00.000Z', supportedUntil: '2026-10-31T00:00:00.000Z' };
 const through = '2026-10-05T00:00:00.000Z';
@@ -77,6 +78,57 @@ async function fixture() {
     return { runtime, database, app, auth, replay, receipts };
   } catch (error) { await runtime.dispose(); throw error; }
 }
+
+test('whole-image preparation keeps post-point payloads, privacy choices and original retry identities', async () => {
+  const f = await fixture();
+  try {
+    const now = new Date().toISOString();
+    const future = new Date(Date.parse(now) + 86_400_000).toISOString();
+    const currentApp = new D1AppStore(f.database, { now: () => now });
+    const authorization = new D1AuthorizationStore(f.database, { now: () => now });
+    await currentApp.setRepositoryConsent(19, { enabled: false, origin: 'fixture' });
+    await currentApp.recordAnalyticalSizes([{ repositoryId: 20, path: 'survivor.ts', observedAt: now,
+      revision: 'c'.repeat(40), size: 31, expiresAt: future }]);
+    await currentApp.recordAnalyticalSizes([{ repositoryId: 20, path: 'elapsed.ts', observedAt: point.capturedAt,
+      revision: 'd'.repeat(40), size: 33, expiresAt: through }]);
+    await authorization.saveAuthorizationWithArtifact(80, 'fixture-current', future, 'consumed-artifact', 'app', future);
+    await authorization.exchangeArtifact('consumed-artifact', 'app', 'current-session', future);
+    await f.database.batch([
+      f.database.prepare("INSERT INTO deletion_tombstones(scope,deleted_at,reapply_until) VALUES ('history:19',?,?)").bind(at, future),
+      f.database.prepare("INSERT INTO deliveries(delivery_id,installation_id,state,received_at,attempt_id) VALUES ('survivor-delivery',9,'active',?,'original-attempt')").bind(now),
+      f.database.prepare("INSERT INTO commercial_links(link_id,product_account,works_account,state,established_at,updated_at) VALUES ('link-2',80,'works-80','active',?,?)").bind(now, now),
+      f.database.prepare("INSERT INTO commercial_reports(link_id,report_version,body,state,attempts,created_at) VALUES ('link-2',4,'{}','pending',1,?)").bind(now)
+    ]);
+    const interpretation = { source: 'fixture-source', schema: 'fixture-0017', seal: 'fixture-seal', configuration: 'fixture-runtime' };
+    const survivor = { databaseId: 'original', imageSha256: 'a'.repeat(64), qualification: 'fixture-independent-admission', frontier: 'fixture-last-commit', interpretation };
+    const target = { databaseId: 'isolated', imageSha256: survivor.imageSha256, importedAt: now, readback: 'fixture-import-readback', interpretation };
+    const receipts = [];
+    const recover = extra => prepareCurrentImageRecovery({ database: f.database, survivor, target, checkpoint: async receipt => { receipts.push(receipt); }, ...extra });
+    for (const invalid of [{ ...target, databaseId: 'original' }, { ...target, imageSha256: 'b'.repeat(64) }, { ...target, interpretation: { ...interpretation, seal: 'wrong' } }]) {
+      await assert.rejects(recover({ target: invalid }), { code: 'E_CURRENT_RECOVERY_INPUT' });
+    }
+    await assert.rejects(recover({ checkpoint: async () => { throw Error('unwritable'); } }), /unwritable/u);
+    assert.equal((await f.database.prepare('SELECT restored_at FROM commercial_links WHERE link_id=?').bind('link-2').first()).restored_at, null);
+    assert.deepEqual(receipts, []);
+
+    const result = await recover();
+    assert.equal(result.phase, 'prepared');
+    assert.equal(result.heldLinks, 2);
+    assert.deepEqual(receipts.map(receipt => receipt.phase), ['preparing', 'prepared']);
+    const read = sql => f.database.prepare(sql).first();
+    assert.ok(await read("SELECT 1 FROM analytical_file_sizes WHERE path='survivor.ts' AND size=31"));
+    assert.equal(await read("SELECT 1 FROM analytical_file_sizes WHERE path='elapsed.ts'"), null);
+    assert.equal((await currentApp.historySettings(19)).enabled, false);
+    assert.deepEqual(await read("SELECT deleted_at,reapply_until FROM deletion_tombstones WHERE scope='history:19'"), { deleted_at: at, reapply_until: future });
+    assert.deepEqual(await read("SELECT attempt_id,state FROM deliveries WHERE delivery_id='survivor-delivery'"), { attempt_id: 'original-attempt', state: 'active' });
+    assert.deepEqual(await read("SELECT state,attempts FROM commercial_reports WHERE link_id='link-2'"), { state: 'pending', attempts: 1 });
+    assert.equal(await read("SELECT 1 FROM browser_sessions WHERE session_hash='session'"), null);
+    assert.equal((await read("SELECT expires_at FROM browser_sessions WHERE session_hash='current-session'")).expires_at, future);
+    assert.ok((await read("SELECT consumed_at FROM authorization_artifacts WHERE artifact_hash='consumed-artifact'")).consumed_at);
+    await recover();
+    assert.equal((await read("SELECT restored_at FROM commercial_links WHERE link_id='link-2'")).restored_at, result.evaluationAt);
+  } finally { await f.runtime.dispose(); }
+});
 
 test('native input refuses unsupported evidence, ISO substitutions and ineligible clocks before source reads or target writes', async t => {
   const mutations = [
