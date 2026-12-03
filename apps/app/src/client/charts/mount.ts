@@ -215,6 +215,9 @@ function adoptHero(existing: HTMLElement, incoming: HTMLElement): void {
 function adoptChrome(existing: HTMLElement, incoming: HTMLElement): void {
   for (const name of [...existing.getAttributeNames()]) if (name.startsWith('data-') && !incoming.hasAttribute(name) && !['data-qa-mark'].includes(name)) existing.removeAttribute(name);
   for (const name of incoming.getAttributeNames()) if (name.startsWith('data-')) existing.setAttribute(name, incoming.getAttribute(name)!);
+  // The plot node survives a period change, but its keyboard instructions describe the new marks.
+  const plotLabel = incoming.querySelector('[data-plot]')?.getAttribute('aria-label');
+  if (plotLabel) existing.querySelector('[data-plot]')?.setAttribute('aria-label', plotLabel);
   for (const part of ['header.a-pn-h', 'footer.a-pn-f']) {
     const current = existing.querySelector(`:scope > ${part}`), next = incoming.querySelector(`:scope > ${part}`);
     if (current && next) current.replaceWith(next);

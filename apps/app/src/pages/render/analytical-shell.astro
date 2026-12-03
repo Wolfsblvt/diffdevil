@@ -15,7 +15,7 @@ const viewer = { login: 'Account', plan: null, namespaces: [], repositories: [],
   <div data-analytical-loading data-url={url.pathname + url.search}>
     <div class="a-head">
       <div class="ttl"><nav class="crumb" aria-label="Breadcrumb"><a href={link(state, '/')}>All repositories</a></nav>
-        <h1>{route.title}</h1><div class="a-scope">{scope.kind === 'all' ? 'All repositories' : scope.kind === 'namespace' ? scope.namespace : scope.repository} · {period.label} · waiting for current access and data</div>
+        <h1>{route.title}</h1><div class="a-scope">{scope.kind === 'all' ? 'All repositories' : scope.kind === 'namespace' ? scope.namespace : scope.repository} · {period.label} · <span data-loading-scope>waiting for current access and data</span></div>
       </div>
       <div class="tools"><div class="a-seg" role="group" aria-label="Period" data-period>
         {Object.values(PERIODS).map(candidate => <a href={link(state, url.pathname, { per: candidate.key, w: '', page: '' })} aria-current={period.key === candidate.key ? 'true' : undefined}>{candidate.label}</a>)}

@@ -15,7 +15,8 @@ const readout = readoutHtml(readoutOf(model, null), { hint: true });
 const table = tableHtml(tableOf(model));
 const teachText = teach ?? teachOf(model);
 const unit = model.unit ?? 'mark';
-const instructions = `${labelled ?? title}: left and right arrows move between ${unit}s, Enter pins, Enter again opens, Escape clears`;
+const marks = unit === '2 days' ? 'two-day buckets' : `${unit}s`;
+const instructions = `${labelled ?? title}: left and right arrows move between ${marks}, Enter pins, Enter again opens, Escape clears`;
 ---
 <article class:list={['a-pn', 'fr', `s${span}`, { 'a-fill': fill }, extra]} aria-labelledby={`h-${id}`} data-chart={kind} data-chart-id={id} data-chart-group={group} data-keep-sel={keepSel ? 'true' : undefined} data-sel={sel === null ? undefined : String(sel)} data-pick-bucket={pickBucket}>
   <header class="a-pn-h">
