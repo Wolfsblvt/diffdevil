@@ -237,7 +237,14 @@ export function readWirtMessage(value) {
     const components = readProjectionFundedComponents(benefits);
     shape(benefits.organisation_capacity.length === 0 && benefits.grants.length === 0 && benefits.protection === null
       && value.pending.length === 0 && components !== null
-      && components.every(component => oneOf(component.state, ['queued', 'expired'])));
+      && components.every(component => {
+        if (component.funding === 'works-programme' || component.predecessor) {
+          return component.baseFunded === false && component.usable === false
+            && (component.state === 'active' ? component.funding === 'works-programme' && component.funded === true
+              : component.state !== 'unknown' && component.funded === false);
+        }
+        return oneOf(component.state, ['queued', 'expired']);
+      }));
     if (components.length === 0) {
       shape(Array.isArray(benefits.beta_grants) && benefits.beta_grants.length === 0
         && Array.isArray(benefits.participation_rewards) && benefits.participation_rewards.length === 0);
@@ -345,6 +352,7 @@ function readRewardComponent(value) {
   shape(object(value) && shortText(value.component_id) && typeof value.state === 'string');
   return { id: value.component_id, state: oneOf(value.state, REWARD_STATES) ? value.state : 'unknown',
     startsOn: day(value.starts_on), endsOn: day(value.ends_on), originalEndsOn: day(value.original_ends_on),
+    expectedStartOn: day(value.expected_starts_on), predecessor: readPredecessor(value.predecessor),
     bindingState: oneOf(value.binding_state, ['Bound', 'Unbound', 'Binding unavailable']) ? value.binding_state : null,
     usable: typeof value.usable === 'boolean' ? value.usable : null, funded: typeof value.funded === 'boolean' ? value.funded : null,
     baseFunded: typeof value.base_funded === 'boolean' ? value.base_funded : null,
@@ -376,18 +384,41 @@ export function readProjectionRewards(benefits) {
   return readRewardList(benefits.participation_rewards);
 }
 
-/** Display-only component rewards; absent or unreadable facts stay unknown and never select access or capacity. */
+function readPredecessor(value) {
+  if (value == null) return null;
+  shape(object(value) && typeof value.component_id === 'string' && identifierPattern.test(value.component_id) && date(value.ends_on)
+    && object(value.programme) && typeof value.programme.key === 'string' && identifierPattern.test(value.programme.key));
+  return { componentId: value.component_id, programmeKey: value.programme.key, endsOn: value.ends_on };
+}
+
+/** Wirt's distinct programme and reward components. Only its separate capacity array authorizes a slot. */
 export function readProjectionFundedComponents(benefits) {
   if (!object(benefits) || !Array.isArray(benefits.funded_components)) return null;
   try {
+    const ids = new Set();
     return benefits.funded_components.map(value => {
-      shape(object(value) && typeof value.component_id === 'string' && identifierPattern.test(value.component_id) && value.funding === 'participation-reward'
+      shape(object(value) && typeof value.component_id === 'string' && identifierPattern.test(value.component_id) && !ids.has(value.component_id)
+        && oneOf(value.funding, ['participation-reward', 'works-programme'])
         && value.component_kind === 'paid-subject' && value.capacity_type === 'organisation'
         && shortText(value.name, 160) && shortText(value.reason) && typeof value.state === 'string'
         && nullableDate(value.starts_on) && nullableDate(value.ends_on) && nullableTimestamp(value.application_deadline));
-      return { id: value.component_id, name: value.name, reason: value.reason,
+      ids.add(value.component_id);
+      const programme = value.funding === 'works-programme';
+      const component = readRewardComponent(value);
+      if (programme) {
+        shape(object(value.programme) && typeof value.programme.key === 'string' && identifierPattern.test(value.programme.key)
+          && date(value.starts_on) && date(value.ends_on) && value.starts_on < value.ends_on
+          && oneOf(value.state, ['queued', 'active', 'ended', 'corrected', 'withdrawn'])
+          && component.funded === (value.state === 'active') && component.baseFunded !== null && component.usable !== null
+          && (!component.usable || (component.funded && component.baseFunded)) && component.predecessor === null);
+      }
+      return { id: component.id, startsOn: component.startsOn, endsOn: component.endsOn,
+        ...(programme || component.predecessor ? { funding: value.funding, programmeKey: programme ? value.programme.key : null,
+          expectedStartOn: component.expectedStartOn, predecessor: component.predecessor, funded: component.funded,
+          baseFunded: component.baseFunded, usable: component.usable } : {}),
+        name: value.name, reason: value.reason,
         state: oneOf(value.state, ['available', 'queued', 'active', 'expired', 'ended', 'corrected', 'withdrawn']) ? value.state : 'unknown',
-        startsOn: value.starts_on, endsOn: value.ends_on, applicationDeadline: value.application_deadline ?? null };
+        applicationDeadline: value.application_deadline ?? null };
     });
   } catch { return null; }
 }

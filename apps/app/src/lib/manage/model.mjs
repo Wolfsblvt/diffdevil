@@ -11,18 +11,18 @@ import { attentionItems, capacityOf, describeRepository } from './states.mjs';
 const STATUS_TTL_MS = 60_000;
 
 /** The commercial status of the signed-in account, or null without a subscription source. Never throws: an unavailable read is `unavailable`. */
-export async function commercialStatus({ session, runtime, fresh = false, departure = null }) {
+export async function commercialStatus({ session, runtime, fresh = false, departure = null, refreshProgramme = false }) {
   if (!runtime.commercial) return null;
   const load = async () => {
     try {
       const linkAttempt = fresh && departure?.purpose === 'link'
         ? { stateHash: departure.snapshot?.attemptStateHash, browserBinding: session.worksLinkBinding } : undefined;
-      const result = await runtime.commercial.status({ session: session.session, ...(linkAttempt ? { linkAttempt } : {}) });
-      return { standing: 'available', status: result.body };
+      const result = await runtime.commercial.status({ session: session.session, ...(linkAttempt ? { linkAttempt } : {}), ...(refreshProgramme ? { refreshProgramme } : {}) });
+      return { standing: 'available', status: result.body, ...(refreshProgramme ? { linkId: result.linkId, programmeCurrent: result.programmeCurrent } : {}) };
     }
     catch (error) { return { standing: 'unavailable', code: typeof error?.code === 'string' ? error.code : 'E_COMMERCIAL_UNAVAILABLE', status: null }; }
   };
-  if (fresh) return load();
+  if (fresh || refreshProgramme) return load();
   return runtime.cache.get(`manage-status:${session.actor.userId}`, load, STATUS_TTL_MS);
 }
 

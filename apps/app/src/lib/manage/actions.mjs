@@ -669,7 +669,9 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const participation = participationOf(runtime, form.get('campaign'));
         if (!participation) return done('survey-unavailable');
         const answers = readAnswers(participation.survey, form);
-        const commercialStanding = await commercialStatus({ session, runtime, fresh: true });
+        const refreshProgramme = action === 'survey-complete' && participation.campaign.survey === 'organisation-v1'
+          && participation.campaign.participantUserId === viewer.userId;
+        const commercialStanding = await commercialStatus({ session, runtime, fresh: true, refreshProgramme });
         const result = action === 'survey-save' ? await participation.saveDraft({ userId: viewer.userId, sessionHash, commercial: commercialStanding, answers })
           : await participation.complete({ userId: viewer.userId, sessionHash, commercial: commercialStanding, answers });
         // Delivery is tried once right away; an unanswered attempt stays in the outbox for the next visit and maintenance.

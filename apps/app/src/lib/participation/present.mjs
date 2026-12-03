@@ -41,6 +41,8 @@ export function termsOf(alternative) {
 
 /** Mirror Wirt's own visible-expiry rule on facts that may be a few minutes old: past the deadline, unspent is expired. */
 export function currentState(reward, now, commercialClock = null) {
+  if (reward.kind === 'funded-component' && reward.component?.predecessor && !reward.startsOn && reward.state === 'available'
+    && reward.claimClosesAt && commercialNow(now, commercialClock) >= Date.parse(reward.claimClosesAt)) return 'expired';
   if (reward.kind && reward.kind !== 'discount') return reward.state;
   if (!['available', 'accepted', 'partially-consumed'].includes(reward.state)) return reward.state;
   const deadline = reward.selected ? reward.validUntil : reward.claimClosesAt;
@@ -81,8 +83,8 @@ function chosen(reward) {
     ?? (reward.alternatives.length === 1 ? reward.alternatives[0] : null);
 }
 
-/** Typed context only. Exercise, payment, binding and correction remain in Works' existing journey. */
-function presentTypedReward(card, reward, selected, { returnJourney = false } = {}) {
+/** Present Works' reward standing alongside the App's own current binding and usability facts. */
+function presentTypedReward(card, reward, selected, { returnJourney = false, status } = {}) {
   const date = value => fmtDay(value);
   if (reward.kind === 'time') {
     card.title = ({ queued: 'Your earned time is queued', active: 'Your earned time is active', scheduled: 'Your earned time is accepted', available: 'Your earned time is ready', exhausted: 'Your earned time was used', corrected: 'Works corrected this time reward', expired: 'Your time reward expired' })[card.key] ?? 'Your earned time';
@@ -103,6 +105,31 @@ function presentTypedReward(card, reward, selected, { returnJourney = false } = 
   }
   if (reward.kind === 'funded-component') {
     const component = reward.component;
+    if (component.predecessor) {
+      const liveSlot = status?.capacity?.find(value => value.slot === component.id && value.funding === 'grant' && !value.componentUnavailable);
+      const usableSlot = liveSlot && !status.reconciling && ['pro', 'business'].includes(status.plan);
+      const expected = component.expectedStartOn ?? reward.expectedStartOn;
+      card.title = `${selected.name} · ${card.key === 'available' ? 'Earned' : card.key === 'active' && !liveSlot?.binding ? 'Active unbound' : card.key[0].toUpperCase() + card.key.slice(1)}`;
+      card.lines.push(`Promised term: ${reward.units ? `${reward.units} days` : `one ${per(selected.cadence)}`}.`);
+      if (card.key === 'available') {
+        card.claim = true;
+        card.lines.push(`Claim at Works${reward.claimClosesAt ? ` by ${date(reward.claimClosesAt)}` : ''}. The reward follows the programme's funded term. No payment or automatic renewal is created.`);
+      }
+      if (card.key === 'queued') {
+        card.lines.push('Claimed and queued behind the programme’s funded term. The complete promised term remains intact.');
+        if (expected) card.lines.push(`Expected start: ${date(expected)}. Works supplies this forecast and confirms the actual start.`);
+      }
+      if (component.startsOn && component.endsOn) card.lines.push(`Funded from ${date(component.startsOn)} until ${date(component.endsOn)} (exclusive).`);
+      if (card.key === 'active') {
+        if (!liveSlot?.binding) card.lines.push('The funded calendar continues while unbound.');
+        if (usableSlot && !liveSlot.binding) card.bind = true;
+        else if (usableSlot && liveSlot.binding.authority === 'present') card.lines.push('The App confirmed current GitHub administration for the bound organisation.');
+        else if (usableSlot) card.lines.push(liveSlot.binding.authority === 'absent' ? 'GitHub reports that you do not currently administer this organisation.' : 'The App could not confirm current GitHub administration. Check your funding connection in Account.');
+        else card.lines.push('The App has no currently usable slot for this component. Check its standing in Plan & funding.');
+      }
+      if (card.key === 'expired') card.lines.push('The period to claim or start this reward has ended.');
+      return card;
+    }
     card.title = component.state === 'active' && component.bindingState === 'Unbound' ? 'Active unbound · additional organisation capacity' : 'Your participation-funded component';
     card.lines.push(`${selected.name}. ${selected.reason}. Reward standing: ${reward.state}.`);
     card.lines.push(`Promised term: ${reward.units ? `${reward.units} days` : `one ${per(selected.cadence)}`}${reward.startsOn ? ` · Starts: ${date(reward.startsOn)}` : ''}${reward.endsOn ? ` · Ends: ${date(reward.endsOn)}` : ''}.`);
@@ -151,7 +178,9 @@ export function presentReward(view, { now, protectedPrice = false, commercialClo
     case 'closed': card.title = 'The survey has closed'; card.lines.push('It closed before it was completed, so it earned no reward. Your saved answers can still be deleted.'); card.tone = 'muted'; break;
     case 'saved': card.title = 'Completion saved · reward on its way'; card.lines.push('Your survey is complete. diffdevil is passing the completion to Wolfsblvt Works, which issues the reward. You don\'t need to do anything.'); break;
     case 'pending': card.title = 'Completion saved · reward delivery pending'; card.lines.push('Works hasn\'t confirmed the reward yet. diffdevil keeps trying with the same completion, so it can never be issued twice. You don\'t need to send the survey again.'); break;
-    case 'link-required': card.title = 'Completion saved · link Works to receive it'; card.lines.push('Your account isn\'t linked to a Wolfsblvt Works account right now, so the reward has nowhere to go. Link it again and the same completion is delivered.'); card.tone = 'warn'; break;
+    case 'link-required': card.title = 'Completion saved · link Works to receive it'; card.lines.push(view.survey?.id === 'organisation-v1'
+      ? 'Reconnect the Works account you used for the programme. diffdevil can then deliver the same completion.'
+      : 'Your account isn\'t linked to a Wolfsblvt Works account right now, so the reward has nowhere to go. Link it again and the same completion is delivered.'); card.tone = 'warn'; break;
     case 'refused': card.title = 'Works didn\'t accept this completion'; card.lines.push('Works answered that this completion can\'t earn the reward, for example because the campaign had closed or the reward already belongs to another Works account. Your answers are still yours; nothing was charged.'); card.tone = 'warn'; break;
     case 'unknown': card.title = 'Completion saved · reward standing unavailable'; card.lines.push('Works confirmed the completion, but the reward\'s current standing can\'t be read right now. Nothing changes because of that; it appears here when Works answers.'); break;
     case 'unavailable': card.title = 'Reward details unavailable'; card.lines.push('Works sent a reward this App cannot read. Other readable rewards remain available. Review this reward at Works; no choice, price or entitlement is inferred here.'); card.tone = 'warn'; break;
@@ -164,7 +193,7 @@ export function presentReward(view, { now, protectedPrice = false, commercialClo
   card.applications = reward.applications.filter(application => application.kind !== 'option-exercised').map(application => ({ on: fmtDay(application.at), amount: money(application.amountCents), remainingAfter: application.remainingUsesAfter,
     after: application.postRewardBaseCents === null ? null : `${shortMoney(application.postRewardBaseCents)}/${per(application.cadence)}` }));
   const selected = chosen(reward);
-  const typed = presentTypedReward(card, reward, selected, { returnJourney: view.survey?.id === 'return-v1' });
+  const typed = presentTypedReward(card, reward, selected, { returnJourney: view.survey?.id === 'return-v1', status: view.commercialStatus });
   if (typed) return typed;
   if (key === 'available' && !reward.alternatives.some(alternative => alternative.firstEligibleOn)) card.previewCadences = reward.alternatives.filter(alternative => alternative.kind === 'discount' && alternative.tier === 'Pro' && alternative.standing === 'available'
     && alternative.chargeClasses.includes('first-purchase')).map(alternative => alternative.cadence);

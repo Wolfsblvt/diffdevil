@@ -71,6 +71,19 @@ function hasFundedPurpose(link) {
     && ['pro', 'business'].includes(projection?.commercial?.tier);
 }
 
+/** Ordinary slots use the base plan. An explicitly identified programme or successor also needs Wirt's active component. */
+function programmeRelatedSlot(projection, slot) {
+  const raw = projection?.benefits?.funded_components?.find?.(value => value?.component_id === slot);
+  return raw?.funding === 'works-programme' || Boolean(raw?.predecessor);
+}
+
+function componentSlotAllows(projection, slot) {
+  if (!programmeRelatedSlot(projection, slot)) return true;
+  const component = readProjectionFundedComponents(projection.benefits)?.find(value => value.id === slot);
+  return component?.state === 'active' && component.funded && component.baseFunded
+    && projection.benefits.organisation_capacity.some(value => value.slot === slot && value.funding === 'grant');
+}
+
 /**
  * Funding and current GitHub authority are separate facts. An organisation funded through a binding is
  * usable only after the encounter observes its funder's administration present; observed absence, or a check
@@ -78,6 +91,7 @@ function hasFundedPurpose(link) {
  */
 export function planForFunding({ link, binding } = {}) {
   const plan = planForLink(link);
+  if (binding && plan !== 'unknown' && !componentSlotAllows(plannedProjection(link), binding.slot)) return 'free';
   if (!binding || plan === 'free' || binding.authority_observed === 'present') return plan;
   return binding.authority_observed === 'absent' ? 'free' : 'unknown';
 }
@@ -223,7 +237,7 @@ export function createCommercialService({ store, wirt, signing, authorization, p
   }
 
   /** Pull Wirt's current answer for one link and apply it under the ordinary consumption rules. */
-  async function pullCurrent(link) {
+  async function pullCurrent(link, { requireCurrent = false } = {}) {
     let pulled;
     try { pulled = await wirt.pull({ linkId: link.link_id, productAccount: link.product_account }); }
     catch { return 'unavailable'; }
@@ -232,7 +246,18 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       return 'ended';
     }
     if (pulled.kind !== 'message' || pulled.message.stream.linkId !== link.link_id) return 'unavailable';
-    try { await applyMessage(pulled.message); } catch { return 'unavailable'; }
+    try {
+      if (requireCurrent) {
+        const current = await store.link(link.link_id);
+        if (current?.state !== 'active' || current.restored_at) return 'unavailable';
+        const decision = decideProjection(current, pulled.message);
+        if (decision.kind === 'no-op') return matchesCurrentProjection(current, pulled.message) ? 'current' : 'unavailable';
+        if (decision.kind === 'not-applied' || decision.kind === 'reject') return 'unavailable';
+      }
+      const applied = await applyMessage(pulled.message);
+      if (requireCurrent && !['apply', 'apply-and-rekey', 'no-op'].includes(applied)) return 'unavailable';
+      if (requireCurrent && !matchesCurrentProjection(await store.link(link.link_id), pulled.message)) return 'unavailable';
+    } catch { return 'unavailable'; }
     return 'current';
   }
 
@@ -349,7 +374,9 @@ export function createCommercialService({ store, wirt, signing, authorization, p
   async function observeBinding(link, binding) {
     let result;
     try {
-      if (hasFundedPurpose(link) && !link.restored_at) result = await authorization?.observeOrganisationAuthority({ userId: link.product_account, organisationId: binding.organisation_id });
+      if (hasFundedPurpose(link) && !link.restored_at && componentSlotAllows(plannedProjection(link), binding.slot)) {
+        result = await authorization?.observeOrganisationAuthority({ userId: link.product_account, organisationId: binding.organisation_id });
+      }
     }
     catch { result = undefined; }
     return { slot: binding.slot, organisationId: binding.organisation_id, authority: observedAuthority(result), display: result?.display ?? null };
@@ -554,11 +581,15 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       requireLinkRoute();
       validOrigin(origin, origins, method);
       const viewer = await actor(session);
+      const initial = await store.activeLink(viewer.userId);
+      if (hasFundedPurpose(initial) && !initial.restored_at && programmeRelatedSlot(plannedProjection(initial), slot)
+        && await pullCurrent(initial, { requireCurrent: true }) !== 'current') throw refusal('E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
       for (let attempt = 0; attempt < 3; attempt++) {
         const link = await store.activeLink(viewer.userId);
         const projection = plannedProjection(link);
-        if (!link || !projection || !orderOf(link)) throw refusal('E_COMMERCIAL_NOT_LINKED', 404);
+        if (!link || link.link_id !== initial?.link_id || !projection || !orderOf(link)) throw refusal('E_COMMERCIAL_NOT_LINKED', 404);
         if (!hasFundedPurpose(link) || link.restored_at) throw refusal('E_COMMERCIAL_NOT_FUNDED', 409);
+        if (!componentSlotAllows(projection, slot)) throw refusal('E_COMMERCIAL_SLOT_UNAVAILABLE', 409);
         // Binding is not an implicit reconnect. Use the same service preference and current grant
         // as every later organisation encounter, while the browser only establishes the owner.
         const authority = await authorization.observeOrganisationAuthority({ userId: viewer.userId, organisationId });
@@ -664,7 +695,7 @@ export function createCommercialService({ store, wirt, signing, authorization, p
      * Reading it re-observes the funder's authority for each bound organisation.
      * The optional server-owned departure reference adds only its public attempt standing, within this same actor read.
      */
-    async status({ session, linkAttempt }) {
+    async status({ session, linkAttempt, refreshProgramme = false }) {
       if (!authorization) throw refusal('E_COMMERCIAL_UNAVAILABLE', 503);
       const { userId } = await actor(session);
       let link = await store.activeLink(userId);
@@ -682,6 +713,16 @@ export function createCommercialService({ store, wirt, signing, authorization, p
         // Only public lifecycle facts leave this read: never the browser/state hashes, verifier, intent or owner grant.
         return { body: { linked: false, linkAttempt: { standing } }, headers: protectedHeaders() };
       }
+      // Only a deliberate organisation completion asks for the producer's current calendar. A transport failure
+      // keeps the applied view and draft usable, but cannot certify a new occurrence against a stale programme.
+      const programmeCurrent = refreshProgramme && !link.restored_at && wirt
+        && await pullCurrent(link, { requireCurrent: true }) === 'current';
+      if (refreshProgramme) {
+        const prior = link.link_id;
+        link = await store.activeLink(userId);
+        if (!link || link.link_id !== prior) return { body: { linked: Boolean(link) }, headers: protectedHeaders() };
+      }
+      const observedLinkId = link.link_id;
       const observed = [];
       for (const binding of await store.bindings(link.link_id)) {
         const result = await observeBinding(link, binding);
@@ -690,12 +731,13 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       if (observed.length > 0) {
         await recordObservations(link.link_id, observed);
         link = await store.activeLink(userId);
-        if (!link) return { body: { linked: false }, headers: protectedHeaders() };
+        if (!link || link.link_id !== observedLinkId) return { body: { linked: Boolean(link) }, headers: protectedHeaders() };
       }
       const projection = plannedProjection(link);
       const bindings = await store.bindings(link.link_id);
       const commercial = projection?.commercial;
-      return { headers: protectedHeaders(), body: { linked: true, plan: planForLink(link), reconciling: Boolean(link.restored_at), order: orderOf(link) ?? null,
+      return { headers: protectedHeaders(), linkId: link.link_id, programmeCurrent: Boolean(programmeCurrent),
+        body: { linked: true, plan: planForLink(link), reconciling: Boolean(link.restored_at), order: orderOf(link) ?? null,
         ...(projection ? { commercialClock: readCommercialClock(projection) } : {}),
         commercial: commercial ? { standing: commercial.standing, tier: commercial.tier, cadence: commercial.cadence, period: commercial.period,
           renewalPreference: commercial.renewal_preference, cancellationIntent: commercial.cancellation_intent, grace: commercial.grace,
@@ -712,6 +754,7 @@ export function createCommercialService({ store, wirt, signing, authorization, p
         capacity: (projection?.benefits.organisation_capacity ?? []).map(value => {
           const binding = bindings.find(candidate => candidate.slot === value.slot);
           return { slot: value.slot, funding: value.funding, pendingEndOn: value.pending_end_on,
+            ...(componentSlotAllows(projection, value.slot) ? {} : { componentUnavailable: true }),
             binding: binding ? { organisationId: binding.organisation_id, authority: binding.authority_observed, authorityCheckedAt: binding.authority_checked_at,
               display: binding.authority_observed === 'present' ? binding.display : null } : null };
         }) } };
@@ -771,10 +814,14 @@ export function createCommercialService({ store, wirt, signing, authorization, p
      * `refused` is Wirt's definite refusal; `unavailable` means Wirt did not process it; `unknown` means it may have.
      * `link-required` holds delivery until the account is linked again.
      */
-    async deliverParticipation({ userId, completion }) {
+    async deliverParticipation({ userId, completion, originalLinkId }) {
       if (!wirt) return { kind: 'unavailable', code: 'E_COMMERCIAL_UNAVAILABLE' };
       const link = await store.activeLink(userId);
       if (!link) return { kind: 'link-required' };
+      if (originalLinkId && originalLinkId !== link.link_id) {
+        const original = await store.link(originalLinkId);
+        if (original?.product_account !== userId || original.works_account !== link.works_account) return { kind: 'link-required' };
+      }
       let result;
       try { result = await wirt.completeParticipation({ linkId: link.link_id, productAccount: link.product_account, completion }); }
       catch { return { kind: 'unknown', linkId: link.link_id, code: 'E_COMMERCIAL_TRANSPORT' }; }

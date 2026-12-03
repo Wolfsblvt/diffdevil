@@ -35,20 +35,30 @@ else if (model.viewerPlan === 'Free') personalAllowance = model.allowances.free.
     : <>
         <div class="m-org"><span class="k">Personal · included</span><b><Avatar login={model.login} kind="user" />{model.login} <PlanChip plan={model.viewerPlan} /></b><span class="d">{personal?.installation?.state === 'suspended' ? <><Icon name="circle-alert" size={12} /> installation suspended</> : 'No repository limit'}</span></div>
         {(status.capacity ?? []).map((slot: any) => {
+          const component = slot.funding === 'grant' ? status.fundedComponents?.find((value: any) => value.id === slot.slot) : null;
+          const programmeSlot = component?.funding === 'works-programme' || component?.predecessor;
+          const slotName = programmeSlot ? component.name : `Slot ${slotNumber(slot.slot)} · ${slot.funding === 'included' ? 'included' : slot.funding === 'grant' ? 'by grant' : 'additional'}`;
+          const canBind = actions && !slot.componentUnavailable && !status.reconciling && ['Pro', 'Business'].includes(model.viewerPlan);
+          const connection = model.serviceConnection;
+          const disconnected = connection === 'disconnected';
           const binding = slot.binding;
           const organisation = binding ? byAccount(binding.organisationId) : null;
           const ok = binding?.authority === 'present';
           const label = organisation?.login ?? binding?.display ?? (binding ? `organisation ${binding.organisationId}` : null);
           return binding
-            ? <div class:list={['m-org', { warn: !ok }]}><span class="k">Slot {slotNumber(slot.slot)} · {slot.funding === 'included' ? 'included' : slot.funding === 'grant' ? 'by grant' : 'additional'}</span>
+            ? <div class:list={['m-org', { warn: !ok }]}><span class="k">{slotName}</span>
                 <b>{organisation && <Avatar login={organisation.login} kind="org" />}{label} <PlanChip plan={model.viewerPlan} /></b>
                 <span class:list={['d', { warn: !ok }]}>{ok ? <>You administer it · checked {binding.authorityCheckedAt ? ago(binding.authorityCheckedAt, now) : 'now'}</> : binding?.authority === 'absent' ? <><Icon name="alert-triangle" size={12} /> {model.viewerPlan} paused: GitHub says you no longer administer it</> : <><Icon name="alert-triangle" size={12} /> {model.viewerPlan} paused: can't confirm you administer it</>}</span>
                 {slot.pendingEndOn && <span class="d warn"><Icon name="clock" size={12} /> Slot ends {fmtDay(slot.pendingEndOn)}</span>}
-                {actions && <span class="m-acts">{!ok && binding?.authority !== 'absent' && <a class="m-btn sm pri" href="/manage/account">Reconnect</a>}<ActionForm action="release-slot" fields={{ organisation: binding.organisationId }} label="Release" class="sm ghost" title="The organisation has no plan until it is funded again" /></span>}
+                {actions && <span class="m-acts">{!ok && binding?.authority !== 'absent' && <a class="m-btn sm pri" href="/manage/account">Check funding connection</a>}<ActionForm action="release-slot" fields={{ organisation: binding.organisationId }} label="Release" class="sm ghost" title="The organisation has no plan until it is funded again" /></span>}
+                {programmeSlot && canBind && !disconnected && fundable.length > 0 && <ActionForm action="fund" fields={{ slot: slot.slot }} label="Replace organisation" class="sm"><select class="m-select" name="organisation" aria-label="Replacement organisation">{fundable.map((namespace: any) => <option value={namespace.accountId}>{namespace.login}</option>)}</select></ActionForm>}
               </div>
-            : <div class="m-org open"><span class="k">Slot {slotNumber(slot.slot)} · {slot.funding === 'included' ? 'included' : 'additional'}</span><b class="quiet"><Icon name="building-2" size={14} />Open: funds nothing</b>
-                {actions && fundable.length > 0
-                  ? <span class="m-acts"><ActionForm action="fund" fields={{ slot: slot.slot }} label="Fund" class="sm pri"><select class="m-select" name="organisation" aria-label="Organisation">{fundable.map((namespace: any) => <option value={namespace.accountId}>{namespace.login}</option>)}</select></ActionForm></span>
+            : <div class="m-org open"><span class="k">{slotName}</span><b class="quiet"><Icon name="building-2" size={14} />{programmeSlot && component.state === 'active' ? 'Active unbound' : 'Open: funds nothing'}</b>
+                {programmeSlot && component.endsOn && <span class="d">The funded calendar continues. Ends {fmtDay(component.endsOn)}.</span>}
+                {programmeSlot && !canBind ? <span class="d">Binding is paused until Works confirms usable capacity.</span>
+                  : programmeSlot && disconnected ? <a class="m-btn sm" href="/manage/account">Reconnect funding in Account</a>
+                  : actions && fundable.length > 0
+                  ? <span class="m-acts"><ActionForm action="fund" fields={{ slot: slot.slot }} label={programmeSlot ? 'Bind organisation' : 'Fund'} class="sm pri"><select class="m-select" name="organisation" aria-label="Organisation">{fundable.map((namespace: any) => <option value={namespace.accountId}>{namespace.login}</option>)}</select></ActionForm></span>
                   : <span class="d">{actions ? 'No unfunded organisation you administer is recorded yet' : 'You pay for it · fund an organisation'}</span>}
               </div>;
         })}

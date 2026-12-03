@@ -17,6 +17,8 @@ import { createAuthorizationService } from './authorization.mjs';
 import { presentProjection } from '../app/src/lib/manage/works.mjs';
 import { presentCommercialClock } from '../app/src/lib/manage/works.mjs';
 import { loadParticipation } from '../app/src/lib/participation/page.mjs';
+import { createParticipation } from '../app/src/lib/participation/service.mjs';
+import { D1ParticipationStore } from '../app/src/lib/participation/store.mjs';
 import { closeLocalAccount } from '../app/src/lib/manage/account-closure.mjs';
 import { migrationNames } from '../app/qa/seed.mjs';
 
@@ -137,7 +139,7 @@ function wirtDouble(clock) {
       if (state.establishmentLost > 0) { state.establishmentLost--; throw new TypeError('connection reset'); }
       return respond(201, { stream: { works_account: String(owner), link: { id: intent.link, product_account: { github_user_id: intent.product_account } } } });
     }
-    const match = path.match(/^\/api\/wirt\/diffdevil\/links\/([^/]+)(\/projection|\/reports)?$/u);
+    const match = path.match(/^\/api\/wirt\/diffdevil\/links\/([^/]+)(\/projection|\/reports|\/participation-completions)?$/u);
     const link = match && state.links.get(decodeURIComponent(match[1]));
     if (match && !match[2] && method === 'DELETE') {
       if (!owner) return respond(401, {});
@@ -150,6 +152,10 @@ function wirtDouble(clock) {
     if (match[2] === '/projection') {
       const latest = state.latest.get(link.id) ?? state.seed?.(link);
       return latest ? respond(200, latest) : respond(409, { message: 'Commercial state is not yet available.' });
+    }
+    if (match[2] === '/participation-completions') {
+      const answer = state.completeParticipation?.(JSON.parse(text), link);
+      return answer ? respond(201, answer) : respond(409, {});
     }
     const report = JSON.parse(text);
     // Wirt's report shape: authority is present|absent|unknown, a label only with present authority,
@@ -355,6 +361,108 @@ test('account closure and in-flight Works establishment have one local conflict 
 async function push(source, value, { account = String(value.stream.link.product_account.github_user_id), key = KEY, keyId = 'current', path = COMMERCIAL_ROUTES.projection, body = JSON.stringify(value), nonce } = {}) {
   return source.call(path, { method: 'POST', headers: { 'content-type': 'application/json', ...wirtHeaders(key, { method: 'POST', path: path.split('?')[0], account, body, clock: source.clock, keyId, nonce }) }, body });
 }
+
+test('the signed programme flows through binding, a distinct real completion, claim standing and successor rebind', async () => {
+  const source = await fixture({ realAuthorization: true });
+  try {
+    for (const name of await migrationNames()) if (!migrations.includes(name)) await source.appStore.migrate(await readFile(resolve('apps/github-app/migrations', name), 'utf8'));
+    await link(source, { owner: 77 });
+    const session = source.browserSessions.get(SESSION);
+    const linkId = (await source.store.activeLink(USER)).link_id;
+    const campaign = { key: 'synthetic-organisation', version: 1, survey: 'organisation-v1', name: 'Organisation setup thank-you',
+      participantUserId: USER, programmeKey: 'synthetic-programme', opensAt: '2027-03-01T00:00:00Z', closesAt: '2027-03-02T00:00:00Z' };
+    const programme = { component_id: 'programme-component:1', funding: 'works-programme', component_kind: 'paid-subject', capacity_type: 'organisation',
+      name: 'Organisation setup programme capacity', reason: 'Temporary setup capacity', programme: { key: campaign.programmeKey },
+      state: 'active', funded: true, base_funded: false, usable: false, starts_on: '2027-04-01', ends_on: '2027-04-20', application_deadline: null };
+    const published = async value => {
+      source.wirt.state.latest.set(linkId, value);
+      assert.equal((await push(source, value)).status, 200);
+    };
+    const advanced = { ...projection({ linkId }), schema: 'wirt.benefit-projection/v2',
+      commercial_clock: { offset_seconds: 31 * 86400, effective_at: source.clock.value } };
+    const noBase = { ...advanced, commercial: null, benefits: { organisation_capacity: [], grants: [], protection: null, beta_grants: [], participation_rewards: [], funded_components: [programme] } };
+    await published(noBase);
+    const applied = await source.commercial.status({ session });
+    assert.equal(applied.body.plan, 'free');
+    assert.deepEqual(applied.body.capacity, []);
+    assert.equal(applied.body.fundedComponents[0].funded, true);
+    assert.equal(applied.body.fundedComponents[0].usable, false);
+    assert.match(presentProjection(applied.body).rows.find(row => row.term === programme.name).sub, /Binding needs compatible base coverage/u);
+    const bind = slot => source.commercial.bind({ session, method: 'POST', origin: APP, slot, organisationId: ORG });
+    await assert.rejects(bind(programme.component_id), { code: 'E_COMMERCIAL_NOT_FUNDED' });
+    const grant = component => ({ slot: component.component_id, funding: 'grant', pending_end_on: component.ends_on });
+    const withBase = { ...advanced, order: { epoch: 1, version: 2 }, benefits: { ...advanced.benefits,
+      organisation_capacity: [...advanced.benefits.organisation_capacity, grant(programme)], funded_components: [{ ...programme, base_funded: true }] } };
+    await published(withBase);
+    const store = new D1ParticipationStore(source.database, { now: () => source.clock.value });
+    const service = createParticipation({ store, commercial: source.commercial, campaign, now: () => source.clock.value });
+    const sessionHash = createHash('sha256').update(session).digest('hex');
+    const standing = async () => {
+      const { body, linkId, programmeCurrent } = await source.commercial.status({ session, refreshProgramme: true });
+      return { standing: 'available', status: body, linkId, programmeCurrent };
+    };
+    const answers = Object.fromEntries(service.survey.questions.map(question => [question.id, `Synthetic private account of ${question.id}`]));
+    const submit = async () => ({ userId: USER, sessionHash, answers, commercial: await standing() });
+    assert.equal((await bind('slot-included')).body.ok, true);
+    assert.equal(await service.complete(await submit()), 'activity-unavailable');
+    assert.equal((await bind(programme.component_id)).body.code, 'organisation-already-bound');
+    assert.equal((await source.commercial.unbind({ session, method: 'POST', origin: APP, organisationId: ORG })).body.ok, true);
+    assert.equal((await bind(programme.component_id)).body.ok, true);
+    assert.deepEqual(await source.commercial.flushReports(linkId), ['sent']);
+    assert.deepEqual(source.wirt.state.reports.at(-1).bindings.map(binding => [binding.slot, binding.github_org_id, binding.authority]), [[programme.component_id, ORG, 'present']]);
+    const prior = await submit();
+    source.administers.get(USER).delete(ORG);
+    const withdrawn = await submit();
+    assert.equal(await service.complete(prior), 'activity-unavailable', 'the completion transaction rejects a replaced authority observation');
+    assert.equal(await service.complete(withdrawn), 'activity-unavailable');
+    assert.equal((await store.response(USER, campaign)).state, 'draft');
+    source.administers.get(USER).add(ORG);
+    const current = await submit();
+    assert.equal(await service.complete({ ...current, userId: OTHER_USER }), 'not-eligible');
+    assert.equal(await service.complete(current), 'completed');
+    assert.equal(await service.complete(current), 'already-completed');
+    const predecessor = { component_id: programme.component_id, programme: programme.programme, ends_on: programme.ends_on };
+    const alternative = { key: 'month', kind: 'funded-component', tier: 'Pro', cadence: 'monthly', component_kind: 'paid-subject', capacity_type: 'organisation', name: 'Additional organisation capacity', reason: 'Separate completion reward', standing: 'available' };
+    const component = { ...programme, component_id: 'reward-component:2', programme: null, funding: 'participation-reward', name: alternative.name,
+      reason: alternative.reason, state: 'available', predecessor, funded: false, base_funded: true, starts_on: null, ends_on: null };
+    const reward = { id: 2, state: 'available', basis: { kind: 'funded-component', campaign: { key: campaign.key, version: campaign.version, reason: 'Organisation setup contribution' },
+      units: 30, claim_closes_at: '2027-04-25T00:00:00Z' }, alternatives: [alternative], component };
+    source.wirt.state.completeParticipation = (fact, recipient) => {
+      assert.equal(recipient.id, linkId);
+      assert.deepEqual(Object.keys(fact).sort(), ['campaign', 'completed_at', 'completion_id', 'event_id', 'version']);
+      assert.equal(fact.completed_at, '2027-03-01T06:00:20Z');
+      assert.equal(fact.campaign, campaign.key);
+      return { schema: 'wirt.participation-result/v1', result: 'accepted', event_id: fact.event_id, reward };
+    };
+    assert.deepEqual(await service.flush({ userId: USER }), ['accepted']);
+    assert.deepEqual(await service.flush({ userId: USER }), []);
+    const activityCard = async () => (await loadParticipation({ runtime: { participations: [service], commercial: source.commercial, now: () => source.clock.value },
+      viewer: { userId: USER }, session: { session }, model: { commercial: await standing() }, campaignKey: campaign.key })).card;
+    assert.equal((await activityCard()).claim, true);
+    const queued = { ...component, state: 'queued', expected_starts_on: programme.ends_on };
+    await published({ ...withBase, order: { epoch: 1, version: 3 }, benefits: { ...withBase.benefits,
+      funded_components: [{ ...programme, base_funded: true }, queued], participation_rewards: [{ ...reward, state: 'queued', component: queued }] } });
+    const forecast = await activityCard();
+    assert.equal(forecast.claim, undefined);
+    assert.match(forecast.lines.join(' '), /Expected start: 20 Apr.*forecast/u);
+    assert.doesNotMatch(forecast.lines.join(' '), /Claim at Works by/u);
+    const active = { ...component, state: 'active', funded: true, starts_on: '2027-04-20', ends_on: '2027-05-20', binding_state: 'Unbound' };
+    await published({ ...withBase, order: { epoch: 1, version: 4 }, benefits: { ...withBase.benefits,
+      organisation_capacity: [...advanced.benefits.organisation_capacity, grant(active)], funded_components: [{ ...programme, state: 'ended', funded: false }, active],
+      participation_rewards: [{ ...reward, state: 'active', component: active }] } });
+    assert.deepEqual(await source.store.bindings(linkId), []);
+    const unbound = await activityCard();
+    assert.equal(unbound.bind, true);
+    assert.match(unbound.title, /Active unbound/u);
+    assert.match(unbound.lines.join(' '), /30 days.*funded calendar continues/isu);
+    source.administers.get(USER).delete(ORG);
+    assert.equal((await bind(active.component_id)).body.ok, false, 'the successor inherits no GitHub authority');
+    source.administers.get(USER).add(ORG);
+    assert.equal((await bind(active.component_id)).body.ok, true);
+    assert.deepEqual(await source.commercial.flushReports(linkId), ['sent']);
+    assert.deepEqual(source.wirt.state.reports.at(-1).bindings.map(binding => [binding.slot, binding.github_org_id, binding.authority]), [[active.component_id, ORG, 'present']]);
+  } finally { await source.runtime.dispose(); }
+});
 
 test('signed TEST time follows applied order through D1 restart and customer presentation, never transport time or entitlement', async () => {
   const source = await fixture();
