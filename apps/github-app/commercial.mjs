@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH AdditionRef-diffdevil-premium-interface-exception-1.0
 
+import { isDeepStrictEqual } from 'node:util';
 import { protectedHeaders, validOrigin } from './authorization.mjs';
 import { D1CommercialStore } from './commercial-storage.mjs';
 import { legacyQuoteCalendar, readPaidContinuation, readCommercialClock } from './commercial-wirt.mjs';
@@ -29,6 +30,10 @@ function json(status, body, headers = {}) { return new Response(JSON.stringify(b
 const orderOf = link => link.applied_epoch === null || link.applied_epoch === undefined ? undefined : { epoch: link.applied_epoch, version: link.applied_version };
 function compareOrder(left, right) { return left.epoch !== right.epoch ? Math.sign(left.epoch - right.epoch) : Math.sign(left.version - right.version); }
 const observedAuthority = result => result?.authority === 'present' || result?.authority === 'absent' ? result.authority : 'unknown';
+const recoveryBindings = bindings => bindings.map(binding => ({ ...binding, authority_observed: 'unknown', display: null }));
+const matchesCurrentProjection = (link, message) => link?.works_account === message.stream.worksAccount
+  && link.applied_epoch === message.order.epoch && link.applied_version === message.order.version
+  && isDeepStrictEqual(plannedProjection(link), message.projection);
 function plannedProjection(link) {
   if (!link?.projection_json) return undefined;
   try { return JSON.parse(link.projection_json); } catch { return undefined; }
@@ -118,7 +123,7 @@ export function createCommercialService({ store, wirt, signing, authorization, p
   const lastApplied = link => ({ epoch: link.applied_epoch, version: link.applied_version, result: link.applied_result, reason: null, at: link.applied_at });
 
   /** Apply one authenticated Wirt message for a known link. Returns the typed outcome only. */
-  async function applyMessage(message) {
+  async function applyMessage(message, { recoveryHold } = {}) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const link = await store.link(message.stream.linkId);
       if (!link || link.product_account !== message.stream.productAccount) throw refusal('E_COMMERCIAL_UNKNOWN_LINK', 404);
@@ -129,13 +134,17 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       }
       if (link.state !== 'active') throw refusal('E_COMMERCIAL_LINK_ENDED', 409);
       const decision = decideProjection(link, message);
+      if (recoveryHold && (link.restored_at !== recoveryHold || ['not-applied', 'reject'].includes(decision.kind)
+        || (decision.kind === 'no-op' && !matchesCurrentProjection(link, message)))) throw refusal('E_COMMERCIAL_RECOVERY_ORDER', 409);
       const [bindings, refusals] = await Promise.all([store.bindings(link.link_id), store.refusals(link.link_id)]);
+      // Recovered organisation labels and provider authority cannot be asserted by this report.
+      const reportBindings = recoveryHold ? recoveryBindings(bindings) : bindings;
       let change;
       if (decision.kind === 'apply' || decision.kind === 'apply-and-rekey') {
         const slots = new Set(message.projection.benefits.organisation_capacity.map(value => value.slot));
         // diffdevil's documented unbinding rule: a slot absent from the applied capacity no longer funds its organisation.
         const removedSlots = bindings.filter(binding => !slots.has(binding.slot)).map(binding => binding.slot);
-        const remaining = bindings.filter(binding => slots.has(binding.slot));
+        const remaining = reportBindings.filter(binding => slots.has(binding.slot));
         // The whole order is applied. Organisation authority is a separate product fact carried on
         // `bindings[].authority`; Wirt treats `partially-applied` as a disagreement and opens a case.
         const applied = { epoch: message.order.epoch, version: message.order.version, result: 'applied', reason: null, at: now() };
@@ -146,9 +155,11 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       } else {
         // Equal is idempotent and lower is evidence: both report the order actually applied.
         const latest = await store.latestReport(link.link_id);
-        if (latest?.state === 'pending' || !orderOf(link)) return decision.kind;
-        change = { report: report(link, message.stream, lastApplied(link), bindings, refusals) };
+        if (!recoveryHold && (latest?.state === 'pending' || !orderOf(link))) return decision.kind;
+        change = { report: report(link, message.stream, lastApplied(link), reportBindings, refusals) };
       }
+      if (recoveryHold) change.observations = bindings.map(binding => ({ slot: binding.slot,
+        organisationId: binding.organisation_id, authority: 'unknown', display: null }));
       if (await store.transition(link, change)) return decision.kind;
     }
     throw refusal('E_COMMERCIAL_CONFLICT', 409);
@@ -223,6 +234,74 @@ export function createCommercialService({ store, wirt, signing, authorization, p
     if (pulled.kind !== 'message' || pulled.message.stream.linkId !== link.link_id) return 'unavailable';
     try { await applyMessage(pulled.message); } catch { return 'unavailable'; }
     return 'current';
+  }
+
+  /**
+   * Reconcile one held whole-image link with this service's configured original producer.
+   * The isolated caller must read back and supply its last committed report checkpoint on retry.
+   */
+  async function reconcileCurrentImageLink({ linkId, checkpoint, resume }) {
+    const unavailable = () => ({ outcome: 'held' });
+    if (!wirt || typeof checkpoint !== 'function') return unavailable();
+    let link = await store.link(linkId);
+    if (!link) return unavailable();
+    if (link.state === 'ended') return { outcome: 'ended' };
+    const alreadyReleased = link.restored_at === null && resume !== undefined;
+    const heldAt = link.restored_at ?? resume?.heldAt;
+    if (!heldAt) return unavailable();
+    if (resume && (resume.kind !== 'diffdevil.app-current-image-report' || resume.linkId !== linkId
+      || resume.heldAt !== heldAt || !Number.isSafeInteger(resume.reportVersion))) return unavailable();
+
+    let answer;
+    try { answer = await wirt.pull({ linkId, productAccount: link.product_account }); }
+    catch { return unavailable(); }
+    const message = answer?.kind === 'ended' ? answer.notice : answer?.message;
+    if (message?.stream?.linkId !== linkId || message.stream.productAccount !== link.product_account) return unavailable();
+    if (answer.kind === 'ended' || message.kind === 'link-ended') {
+      await store.endLink(linkId, { source: 'wirt-answer', endedAt: message.endedAt });
+      return { outcome: 'ended' };
+    }
+    if (answer.kind !== 'message') return unavailable();
+
+    if (!resume) {
+      try { await applyMessage(message, { recoveryHold: heldAt }); }
+      catch (error) {
+        if (error?.code === 'E_COMMERCIAL_RECOVERY_ORDER') return unavailable();
+        throw error;
+      }
+    }
+    link = await store.link(linkId);
+    const row = await store.latestReport(linkId);
+    if (link?.restored_at !== (alreadyReleased ? null : heldAt) || !matchesCurrentProjection(link, message) || !row || row.disclosure !== null
+      || (resume && row.report_version !== resume.reportVersion) || !['pending', 'sent'].includes(row.state)) return unavailable();
+    const body = JSON.parse(row.body);
+    if (body.applied.result !== 'applied' || body.applied.epoch !== message.order.epoch
+      || body.applied.version !== message.order.version || body.report_version !== row.report_version
+      || body.stream.works_account !== message.stream.worksAccount || body.stream.link.id !== linkId
+      || body.stream.link.product_account.github_user_id !== link.product_account) return unavailable();
+
+    // Prove the exact durable outbox identity before its first send. A retry supplies this checkpoint and
+    // reuses the same body/version after a fresh pull, including when a previous response was lost.
+    const bodySha256 = await sha256Hex(row.body);
+    if (resume && resume.bodySha256 !== bodySha256) return unavailable();
+    if (alreadyReleased) return row.state === 'sent' ? { outcome: 'current', reportVersion: row.report_version } : unavailable();
+    const staged = { kind: 'diffdevil.app-current-image-report', linkId, heldAt, reportVersion: row.report_version, bodySha256 };
+    await checkpoint(staged);
+    if (row.state === 'pending') {
+      let acknowledgement;
+      try { acknowledgement = await wirt.report({ linkId, productAccount: link.product_account, body, requireResult: true }); }
+      catch { return unavailable(); }
+      if (acknowledgement.kind === 'ended' && acknowledgement.notice.stream.linkId === linkId) {
+        await store.endLink(linkId, { source: 'wirt-answer', endedAt: acknowledgement.notice.endedAt });
+        return { outcome: 'ended' };
+      }
+      if (!['recorded', 'duplicate'].includes(acknowledgement.kind)) return unavailable();
+      await store.markReport(linkId, row.report_version, { state: 'sent', attempts: row.attempts + 1, status: acknowledgement.status });
+    }
+    const confirmed = await store.latestReport(linkId);
+    if (confirmed?.report_version !== row.report_version || confirmed.state !== 'sent') return unavailable();
+    if (!await store.releaseRestoreHold(linkId, heldAt) && (await store.link(linkId))?.restored_at !== null) return unavailable();
+    return { outcome: 'current', reportVersion: row.report_version };
   }
 
   /** A held link is released only by an authenticated current answer; anything else keeps it held for the next pass. */
@@ -681,6 +760,8 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       await flushReports();
       return { held, ...outcomes };
     },
+
+    reconcileCurrentImageLink,
 
     /**
      * Deliver one participation completion through the account's active link. The outcome is typed and never a reward

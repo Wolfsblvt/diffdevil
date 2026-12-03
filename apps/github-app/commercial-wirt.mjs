@@ -554,13 +554,14 @@ export function createWirtClient({ origin, oauthClientId, callbackUrl, signing, 
       if (result.status !== 200) return { kind: 'unavailable', status: result.status };
       return { kind: 'message', message: readWirtMessage(parseJsonBytes(result.bytes)) };
     },
-    async report({ linkId, productAccount, body }) {
+    async report({ linkId, productAccount, body, requireResult = false }) {
       const path = `/api/wirt/diffdevil/links/${encodeURIComponent(linkId)}/reports`;
       const result = await call(path, { method: 'POST', json: body, account: String(productAccount) });
       if (result.status === 410) return terminal(result, path, productAccount);
       if (result.status === 200) {
         const value = parseJsonBytes(result.bytes);
-        return { kind: oneOf(value?.result, ['recorded', 'duplicate', 'out-of-order']) ? value.result : 'recorded', status: 200 };
+        if (oneOf(value?.result, ['recorded', 'duplicate', 'out-of-order'])) return { kind: value.result, status: 200 };
+        return { kind: requireResult ? 'unreadable' : 'recorded', status: 200 };
       }
       if (result.status === 409) return { kind: 'conflict', status: 409 };
       if (result.status >= 500 || result.status === 429) return { kind: 'retry', status: result.status };

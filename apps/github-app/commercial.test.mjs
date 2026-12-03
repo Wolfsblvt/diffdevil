@@ -1144,6 +1144,57 @@ test('reward-only commercial null survives pull, signed application, replay and 
   } finally { await source.runtime.dispose(); }
 });
 
+test('whole-image links release individually only after the current order and the exact recovery report agree', async () => {
+  const source = await fixture();
+  try {
+    const { commercial, store, wirt, clock } = source;
+    await link(source, { owner: 77 });
+    await link(source, { owner: 88, session: OTHER_SESSION });
+    const first = (await store.activeLink(USER)).link_id;
+    const second = (await store.activeLink(OTHER_USER)).link_id;
+    const firstProjection = projection({ linkId: first, version: 2 });
+    const secondProjection = projection({ linkId: second, worksAccount: '88', productAccount: OTHER_USER });
+    await push(source, firstProjection);
+    await push(source, secondProjection);
+    const originalSecond = await store.link(second);
+    clock.value = '2027-03-02T06:00:00.000Z';
+    assert.equal(await store.holdCurrentImageLinks(clock.value), 2);
+
+    let staged;
+    const recover = (linkId, resume) => commercial.reconcileCurrentImageLink({ linkId, resume, checkpoint: async receipt => { staged = receipt; } });
+    wirt.state.latest.set(first, projection({ linkId: first, version: 1 }));
+    assert.deepEqual(await recover(first), { outcome: 'held' });
+    assert.equal(staged, undefined, 'a stale pull cannot write an applied report');
+    wirt.state.latest.set(first, firstProjection);
+
+    wirt.state.reportAnswer = () => new Response('{}', { status: 200 });
+    assert.deepEqual(await recover(first), { outcome: 'held' });
+    const pending = await store.latestReport(first);
+    assert.equal(pending.state, 'pending');
+    assert.equal(await commercial.entitlement({ repositoryId: null, actor: { userId: USER } }), 'unknown');
+    const retry = staged;
+    wirt.state.reportAnswer = () => new Response('{"result":"out-of-order"}', { status: 200 });
+    assert.deepEqual(await recover(first, retry), { outcome: 'held' });
+
+    // Simulate an existing remote commit whose response never reached the App.
+    wirt.state.reportAnswer = undefined;
+    wirt.state.history.get(first).set(pending.report_version, pending.body);
+    assert.deepEqual(await recover(first, retry), { outcome: 'current', reportVersion: pending.report_version });
+    const sentCount = wirt.state.reports.length;
+    assert.deepEqual(await recover(first, retry), { outcome: 'current', reportVersion: pending.report_version });
+    assert.equal(wirt.state.reports.length, sentCount, 'recovering a lost release receipt sends no second report');
+    assert.equal((await store.latestReport(first)).body, pending.body, 'retry used the exact committed body');
+    assert.equal((await store.latestReport(first)).state, 'sent');
+    assert.equal(await commercial.entitlement({ repositoryId: null, actor: { userId: USER } }), 'pro');
+    assert.equal(await commercial.entitlement({ repositoryId: null, actor: { userId: OTHER_USER } }), 'unknown');
+    assert.equal((await store.link(second)).protected_grant, originalSecond.protected_grant);
+
+    wirt.state.latest.set(second, secondProjection);
+    assert.equal((await recover(second)).outcome, 'current');
+    assert.equal((await store.link(second)).restored_at, null);
+  } finally { await source.runtime.dispose(); }
+});
+
 test('a restored store holds Works funding until Wirt reconciles it and reports above Wirt\'s retained versions', async () => {
   const source = await fixture();
   try {

@@ -12,6 +12,27 @@ CI the ordinary publication route for the public family and Playground Worker.
 
 [Plans](app-plans.md), [management](app-management.md), [dashboard](dashboard.md), [access](dashboard-access.md) and [privacy/data](PRIVACY-AND-DATA.md) own the joined maintained contracts. Private deliberation and owner transcripts are not part of this public record.
 
+## D093: Recover a complete current survivor as a whole image
+
+**Decision.** After loss of the serving D1, use a qualified complete current
+image as the base for isolated recovery. Match the interpretation and verify
+the import, then run ordinary expiry and due local offboarding. Hold each
+Works relationship until its original configured producer supplies current
+standing and the App confirms the matching application and report. Check
+GitHub authority independently.
+
+**Why.** The current image can supply unique post-point payloads that the
+older-point replay intentionally leaves behind. Rebuilding the current state from
+an older point and current memberships would retain identities while losing their
+measurements, operating results and progress. One whole image preserves the
+existing App transaction groups and the identities needed to reconcile external
+effects.
+
+**Consequences.** The [current-image consumer](integration/app-recovery.md#recover-a-surviving-whole-current-image)
+has its own preparation receipt. The original archive, healthy-source replay and
+their real clocks retain their purpose. When an eligible native recovery cannot
+supply the full acknowledged frontier, the durability decision remains open.
+
 ## D091: Distinguish a native recovery cut from its observation and evaluation clocks
 
 **Status.** Settled by the technical/integration Lead on 2026-11-13 within the

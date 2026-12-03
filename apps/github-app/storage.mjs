@@ -456,15 +456,21 @@ export class D1AppStore {
     for (const batch of batches(expiryStatements)) await this.database.batch(batch);
   }
 
-  async maintain() {
-    const now = this.now(), recoveryCutoff = new Date(Date.parse(now) - 7 * DAY).toISOString(), graceCutoff = new Date(Date.parse(now) - 30 * DAY).toISOString();
-    await this.expireHistory();
+  /** Finish due local offboarding using the ordinary atomic deletion and consent transition. */
+  async completeDueOffboarding(now = this.now()) {
+    const graceCutoff = new Date(Date.parse(now) - 30 * DAY).toISOString();
     const offboarding = await this.statement("SELECT repository_id, execution_consent_reason, history_consent_reason FROM repositories WHERE state='offboarding' AND updated_at <= ?", graceCutoff).all();
     const tombstoneUntil = new Date(Date.parse(now) + APP_TOMBSTONE_DAYS * DAY).toISOString();
     for (const row of offboarding.results ?? []) {
       await this.reapplyRepositoryDeletion(row.repository_id, { deletedAt: now, reapplyUntil: tombstoneUntil,
         executionReason: row.execution_consent_reason ?? 're-consent-required', historyReason: row.history_consent_reason ?? 're-consent-required' });
     }
+  }
+
+  async maintain() {
+    const now = this.now(), recoveryCutoff = new Date(Date.parse(now) - 7 * DAY).toISOString();
+    await this.expireHistory();
+    await this.completeDueOffboarding(now);
     await this.database.batch([
       this.statement('DELETE FROM execution_attempts WHERE delivery_id IN (SELECT delivery_id FROM deliveries WHERE received_at < ? AND state IN (\'complete\', \'rejected\', \'terminal\', \'repair\'))', recoveryCutoff),
       this.statement("DELETE FROM deliveries WHERE received_at < ? AND state IN ('complete', 'rejected', 'terminal', 'repair')", recoveryCutoff),

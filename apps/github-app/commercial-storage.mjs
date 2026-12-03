@@ -195,6 +195,14 @@ export class D1CommercialStore {
     return held?.meta?.changes ?? 0;
   }
 
+  /** Hold a whole current image while retaining its original report and delivery evidence. */
+  async holdCurrentImageLinks(restoredAt) {
+    await this.statement(`UPDATE commercial_links SET restored_at=?, revision=revision + 1,
+      transition_id=NULL, updated_at=? WHERE state='active' AND restored_at IS NULL`, restoredAt, restoredAt).run();
+    const result = await this.statement("SELECT count(*) AS count FROM commercial_links WHERE state='active' AND restored_at IS NOT NULL").first();
+    return result.count;
+  }
+
   async restoredLinks(after = '', limit = PAGE) {
     return (await this.statement("SELECT * FROM commercial_links WHERE state='active' AND restored_at IS NOT NULL AND link_id > ? ORDER BY link_id LIMIT ?", after, limit).all()).results ?? [];
   }

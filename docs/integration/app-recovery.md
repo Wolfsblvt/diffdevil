@@ -2,17 +2,15 @@
 
 ## Meaning
 
-This is the product-owned input, replay and checkpoint interface for an isolated
-restored App database. It applies later deletion, expiry, history opt-out and
-service/Works disconnect facts, then uses the existing current Works reconciliation.
-The consumer and a one-time healthy-source input adapter support both the original
-ISO barrier (version 1) and an explicit native D1 export cut (version 2). Recovery
-after loss of the authoritative current source still has no independently complete
-input producer. A configuration export cannot supply missing later facts after loss
-of the same database. A coordinated healthy-source rollback is a separate claim.
-Its honest occasions are a drill of the real off-host point while a truthful healthy
-source still exists, or a logical rollback of corrupted measurements/state. Neither
-fulfills independent whole-D1 recovery after loss of the current source.
+This is the product-owned recovery and checkpoint interface for an isolated App
+database. Older-point replay applies later deletion, expiry, history opt-out and
+service/Works disconnect facts using the original ISO barrier (version 1) or a
+native D1 export cut from a healthy current source (version 2). After loss of the
+serving D1, a separately qualified whole current image can supply the complete
+current state, including unique payloads created after the older point. The
+whole-image consumer prepares that import and holds Works relationships for
+current evidence. Actual survivor availability and completeness require operating
+qualification.
 
 ## Preserve the original point and isolation
 
@@ -463,6 +461,68 @@ receipt is not evidence that expiring state or provider authority is current. Th
 native variant supplies healthy-current rollback, never independent input after
 loss of that current source, real capture/installation proof, or serving admission.
 
+## Recover a surviving whole current image
+
+When a qualified complete current image survives loss of the serving D1, import
+that image into an empty isolated target under the matched App build. Use the
+whole import directly. Replaying membership onto an older point would lose unique
+later measurements, checks, delivery results and job progress. Import the schema,
+dependencies and payloads together, including active and ended relationships,
+consumed attempts and in-flight work. The original archive point and its support
+and reapplication clocks continue to govern that archive.
+
+Before opening the App binding, independently establish the incident eligibility,
+image provenance and coverage through the required acknowledged or committed
+frontier. Verify the import against the admitted image, including source and
+target identities, complete typed state and matching build, schema, seals and
+configuration. The digest identifies the imported artifact. The frontier and
+import readback identify the separate evidence supporting that artifact and
+target. A new export digest or timestamp cannot establish what survived the loss.
+
+```js
+const receipt = await prepareCurrentImageRecovery({
+  database: verifiedIsolatedAppDb,
+  survivor: { databaseId: originalId, imageSha256, qualification, frontier, interpretation },
+  target: { databaseId: isolatedId, imageSha256: importedImageSha256, importedAt, readback, interpretation: importedInterpretation },
+  checkpoint: commitProtectedPreparationReceipt,
+});
+```
+
+Import `prepareCurrentImageRecovery` from `apps/github-app/current-recovery.mjs`.
+Supply opaque evidence coordinates in `qualification`, `frontier` and `readback`.
+Both interpretations name the matched `source`, `schema`, `seal` and
+`configuration` by reference. The consumer checks the supplied join and commits
+the preparation checkpoint before local writes. It samples actual UTC for each
+preparation attempt. It holds active Works links, expires history and stored
+authorization on their existing deadlines, and completes due local offboarding
+through the ordinary deletion transaction. The rest of the imported state carries
+forward directly, including unresolved external outcomes and their retry handles.
+An incomplete checkpoint keeps the target isolated. Repeat interrupted local
+preparation against the same target before beginning commercial reconciliation.
+
+For each held Works link, use `reconcileCurrentImageLink({ linkId, checkpoint, resume })`
+on the ordinary commercial service composed for that link's original producer.
+The operator matches the producer from the preserved configuration before making
+requests. Use the committed report checkpoint for `resume` after interruption.
+The function pulls the current answer for this exact link and account, applies its
+order, stages a report without restored labels or assumed organisation authority,
+and commits the exact report identity and body digest before sending. A lost
+response can be retried with that same report after a fresh matching pull.
+`recorded` and byte-matching `duplicate` support release only when the App reads
+back the matching sent report and releases that hold. An unconfirmed, divergent,
+older or out-of-order result keeps the link held. A different current projection
+during a retry requires reconciliation of the staged report before a fresh
+attempt. A terminal authenticated answer ends the link through the ordinary path.
+Each link is independent. The App's configured producer selection and fresh
+GitHub access checks still govern ordinary use.
+
+Allow only controlled isolated reads while qualifying HTTP. Keep production
+ingress, callbacks, Queue, scheduled maintenance and other writers held until the
+required reconciliation and a separate serving decision. A prepared receipt
+proves local preparation only. Before a separately authorised serving change,
+re-observe current GitHub and commercial authority and reconcile interrupted
+external operations using their original identities and provider outcomes.
+
 ## What remains unavailable after database loss
 
 The current App stores deletion tombstones, history choices and service disconnects
@@ -473,17 +533,12 @@ current D1 can answer its own state while it survives; a copy in the same lost
 database/old point cannot answer post-point obligations. Zero captured rows are not
 later absence evidence.
 
-A pull of links known to an old point cannot discover a link established only after
-that point. The healthy-source input carries actual current links; independent
-source-loss recovery of that later relation remains an App/Works interface
-consequence, not numeric-only funding, new consent or an invented current answer.
-
-This consumer does not complete database-loss recovery. Selecting external duty
-capture, custody, retention and persistence-failure behavior is a separate retained
-operating consequence. No new journal service, writer, scheduler, recurring capture,
-credential, storage or retention is activated here. Its future selected source must
-deliver a real complete boundary and qualify database loss and interrupted external
-persistence, rather than simply generating this JSON shape.
+An old point only names links established by that point. A qualifying whole
+current image includes the later links, grants and applied/report history that a
+pull of the old links cannot discover. If no complete current image survives, the
+remaining decision is how to provide independently durable current state through
+the required commit frontier. Actual provider eligibility, completeness, custody
+and a real isolated restore remain operating evidence.
 
 ## Qualification
 
@@ -513,3 +568,12 @@ Existing `commercial.test.mjs` separately
 qualifies the signed Works consumer's current/ended/unavailable answers. Neither
 proves independent production custody or a real restored HTTP App. Those remain
 with the recovery operator and its original source/interpretation envelope.
+
+After `npm run app:build`, run `node apps/app/qa/current-image-recovery.mjs` for
+the compiled App over a separate local copy of a complete stopped D1 image. The
+fixture carries a pre-existing sign-in and retained analytics through import,
+serves authorised measurements, refuses anonymous requests and withholds the
+private repository when the GitHub double revokes access. The recovery and
+commercial test suites exercise post-point payload/lifetime preservation,
+two independent Works holds and report retry by exact identity. The local image
+and provider doubles exercise the consumer without admitting a real survivor.
