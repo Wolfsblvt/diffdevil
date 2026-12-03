@@ -124,4 +124,49 @@ export async function queuedCoverageJourney({ page, go, check, shot, ORIGIN }) {
   check('commercial time: a newer ordinary projection applies', (await push(projection(8))).status === 200);
   await go('/manage/plan');
   check('commercial time: ordinary presentation has no TEST marker', await marker.count() === 0);
+
+  const undated = { ...queued, state: 'paid-awaiting-activation', period: null };
+  const fundedWait = { ...projection(9, undated), schema: advanced.schema, commercial_clock: advanced.commercial_clock };
+  fundedWait.commercial.next_renewal = null;
+  check('paid waiting: signed payment while the gift is active applies', (await push(fundedWait)).status === 200);
+  await go('/manage/plan?compare=free');
+  check('paid waiting: Manage keeps the existing Pro dates and gives the payment its own undated row',
+    await standing().locator('.plan b').textContent() === 'Pro'
+    && /Funded through\s+30 Apr 2027/u.test(await facts())
+    && /Paid term awaiting activation\s+Pro · Annual\s+Payment confirmed at Works on 5 Mar 2027. Start date pending./u.test(await facts())
+    && !/Next renewal|1 May 2027 through 30 Apr 2028/u.test(await facts()));
+  check('paid waiting: the Free comparison describes current coverage accurately',
+    /Your current coverage keeps its dates/u.test(await page.locator('[data-compare]').innerText()));
+  await shot('paid-awaiting-activation-current-gift');
+
+  const gap = structuredClone(fundedWait);
+  gap.order.version = 10;
+  gap.commercial.standing = undated.state;
+  gap.benefits.grants = [];
+  check('paid waiting: signed undated gap applies', (await push(gap)).status === 200);
+  await go('/manage/plan');
+  check('paid waiting: Manage shows Free, the preceding dates and confirmed payment with no current paid coverage',
+    await standing().getAttribute('data-standing') === undated.state
+    && await standing().locator('.plan b').textContent() === 'Free'
+    && /Previous coverage\s+1 Mar 2027 through 30 Apr 2027/u.test(await facts())
+    && /Paid term awaiting activation\s+Pro · Annual/u.test(await facts())
+    && /Your payment is confirmed/u.test(await page.locator('[data-standing-banner]').innerText())
+    && !/Next renewal|Funded through/u.test(await facts())
+    && await page.locator('[data-funds]').count() === 0);
+  check('paid waiting: the gap view fits compact desktop width',
+    await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+  await shot('paid-awaiting-activation-free-gap');
+
+  const active = { ...projection(11, null), schema: advanced.schema, commercial_clock: advanced.commercial_clock };
+  Object.assign(active.commercial, { cadence: 'annual', period: { started_on: '2027-05-04', ends_on: '2028-05-04' },
+    next_renewal: { ...active.commercial.next_renewal, on: '2028-05-04' } });
+  active.benefits.grants = [];
+  check('paid waiting: signed activation supplies the complete annual term from the later start', (await push(active)).status === 200);
+  await go('/manage/plan');
+  check('paid waiting: Manage presents the activated Pro end and real renewal dates',
+    await standing().locator('.plan b').textContent() === 'Pro'
+    && /Funded through\s+3 May 2028/u.test(await facts())
+    && /Next renewal\s+€90 on 4 May 2028/u.test(await facts())
+    && !/awaiting activation/u.test(await facts()));
+  await shot('paid-awaiting-activation-annual-start');
 }
