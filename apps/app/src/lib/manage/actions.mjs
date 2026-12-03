@@ -55,6 +55,9 @@ export const MESSAGES = Object.freeze({
   invalid: { tone: 'err', text: 'The settings were not valid. Nothing was written.' },
   bound: { tone: 'ok', text: 'Funded. Everyone who can read the organisation gets its plan\'s features. Your GitHub funding connection is kept while you fund it; disconnect it from Account at any time.' },
   'bind-refused': { tone: 'err', text: 'Works\' slot was not bound: GitHub does not confirm you administer that organisation right now, or someone else funds it.' },
+  'organisation-already-bound': { tone: 'err', text: 'This organisation is already using another slot. Select a different organisation or review its current binding.' },
+  'programme-unconfirmed': { tone: 'warn', text: 'Works could not confirm the current capacity. The binding request did not go through. Try again when Works can answer.' },
+  'programme-slot-unavailable': { tone: 'warn', text: 'This capacity no longer supplies a bindable slot. Check its dates and standing in Plan & funding.' },
   unbound: { tone: 'ok', text: 'Released. The organisation has no plan until it is funded again; its repositories stop, history and settings stay.' },
   'not-funded': { tone: 'err', text: 'The plan is not funded right now, so a slot cannot be bound.' },
   reconnected: { tone: 'ok', text: 'Reconnected. diffdevil can confirm your organisation administration again; premium features resume where it is present.' },
@@ -399,7 +402,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const result = await runtime.commercial.bind({ ...mutation, slot, organisationId });
         fundingTarget = result.organisation ?? null;
         await flushCommercialReport(result.reportLinkId);
-        return done(result.body.ok ? 'bound' : 'bind-refused');
+        return done(result.body.ok ? 'bound' : result.body.code === 'organisation-already-bound' ? 'organisation-already-bound' : 'bind-refused');
       }
       case 'release-slot': {
         if (!runtime.commercial) return done('commercial-unavailable');
@@ -669,7 +672,9 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const participation = participationOf(runtime, form.get('campaign'));
         if (!participation) return done('survey-unavailable');
         const answers = readAnswers(participation.survey, form);
-        const commercialStanding = await commercialStatus({ session, runtime, fresh: true });
+        const refreshProgramme = action === 'survey-complete' && participation.campaign.survey === 'organisation-v1'
+          && participation.campaign.participantUserId === viewer.userId;
+        const commercialStanding = await commercialStatus({ session, runtime, fresh: true, refreshProgramme });
         const result = action === 'survey-save' ? await participation.saveDraft({ userId: viewer.userId, sessionHash, commercial: commercialStanding, answers })
           : await participation.complete({ userId: viewer.userId, sessionHash, commercial: commercialStanding, answers });
         // Delivery is tried once right away; an unanswered attempt stays in the outbox for the next visit and maintenance.
@@ -717,6 +722,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
     runtime.cache.clear();
     if (code.startsWith('E_COMMERCIAL_') || code === 'E_SERVICE_RECONNECT_UNCONFIRMED') {
       const refused = ({ E_COMMERCIAL_ALREADY_LINKED: 'already-linked', E_COMMERCIAL_LINK_PENDING: 'link-pending',
+        E_COMMERCIAL_PROGRAMME_UNCONFIRMED: 'programme-unconfirmed', E_COMMERCIAL_PROGRAMME_SLOT_UNAVAILABLE: 'programme-slot-unavailable',
         E_COMMERCIAL_NOT_FUNDED: 'not-funded', E_SERVICE_RECONNECT_UNCONFIRMED: 'reconnect-unconfirmed' })[code] ?? 'commercial-unavailable';
       // Even a retained pending link is an unfinished request, not an applied action. Keep only fixed product copy;
       // commercial exceptions can contain authorization destinations or provider payloads.

@@ -951,17 +951,22 @@ test('independent task accounts and native quote review keep real completion tim
   assert.notEqual(returnEvent.completionId, quoteEvent.completionId);
 });
 
-test('organisation drafts and authority context remain usable while the unsettled programme-unit basis holds completion', async () => {
-  const campaign = laterCampaigns(8801).find(value => value.survey === 'organisation-v1');
+test('organisation drafts survive unmatched provenance and each unavailable authority state', async () => {
+  const campaign = { ...laterCampaigns(8801).find(value => value.survey === 'organisation-v1'), programmeKey: 'fixture-programme' };
   const service = createParticipation({ store, commercial, campaign, now: () => clock.value });
   const input = { userId: 8801, commercial: await standing(8801), answers: activityAnswers(service.survey) };
   const status = input.commercial.status;
+  status.plan = 'pro';
   status.capacity = [{ slot: 'already-paid', funding: 'paid', binding: { organisationId: 8808, authority: 'present' } }];
   status.fundedComponents = [];
   assert.equal(await service.complete(input), 'activity-unavailable');
   status.fundedComponents = [{ id: 'reward-component:actual', state: 'active', startsOn: '2027-03-01', endsOn: '2027-03-31' }];
   const slot = { slot: 'reward-component:actual', funding: 'grant', binding: null };
   status.capacity.push(slot);
+  assert.match((await service.view(input)).activity.reason, /not confirmed the programme capacity/u);
+  status.fundedComponents.push({ id: 'programme-component:fixture', programmeKey: campaign.programmeKey, funding: 'works-programme', state: 'active', funded: true, baseFunded: true });
+  const programmeSlot = { slot: 'programme-component:fixture', funding: 'grant', binding: null };
+  status.capacity.push(programmeSlot);
   assert.match((await service.view(input)).activity.reason, /Active unbound/u);
   slot.binding = { organisationId: 8808, authority: 'unknown' };
   assert.equal(await service.complete(input), 'activity-unavailable');
@@ -969,7 +974,13 @@ test('organisation drafts and authority context remain usable while the unsettle
   assert.equal(await service.complete(input), 'activity-unavailable');
   slot.binding.authority = 'present';
   assert.equal(await service.complete(input), 'activity-unavailable', 'a bound unrelated unit cannot settle this contribution or bypass the programme-unit hold');
-  assert.match((await service.view(input)).activity.reason, /present organisation authority.*unit provenance/u);
+  programmeSlot.binding = { organisationId: 8809, authority: 'absent' };
+  assert.match((await service.view(input)).activity.reason, /do not currently administer/u);
+  programmeSlot.binding.authority = 'unknown';
+  assert.match((await service.view(input)).activity.reason, /could not be confirmed/u);
+  programmeSlot.binding.authority = 'present';
+  assert.equal((await service.view(input)).canAnswer, true);
+  assert.equal(await service.complete(input), 'activity-unavailable', 'the applied view cannot stand in for a current producer answer');
   const exported = await store.exportAccount(8801);
   assert.equal(exported.length, 5);
   await service.deleteAnswers(8801);

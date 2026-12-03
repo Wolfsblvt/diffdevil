@@ -84,7 +84,7 @@ export const ACTIVITIES = Object.freeze({
   'organisation-v1': {
     name: 'Organisation setup thank-you', minutes: 6,
     reason: 'You connected and administered one genuine additional organisation scope and helped us improve authority, binding and capacity setup.',
-    introduction: 'Connect and administer one genuine additional organisation scope. The thank-you funds Additional organisation capacity. An included slot or already-paid capacity does not stand in for that reward. The funded calendar continues while unbound.',
+    introduction: 'Use Organisation setup programme capacity to connect and administer an additional organisation. Tell us how setup went. If Works accepts your contribution, you can separately claim Additional organisation capacity at Works.',
     questions: [
       { id: 'organisation', kind: 'text', required: true, label: 'Which additional organisation did you actually connect and administer?' },
       { id: 'authority', kind: 'text', required: true, label: 'What happened while confirming authority and binding or rebinding its capacity?' },

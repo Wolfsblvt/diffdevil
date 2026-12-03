@@ -44,7 +44,8 @@ const checked = (question: string, value: string) => (answers[question] ?? []).i
 
     {view?.completed && card && <RewardCard card={card} surveyLink={false} worksActions={later} />}
 
-    {later && view?.activity?.reason && <Banner tone="info" icon="info" title="This contribution is waiting" text={view.activity.reason}><a class="m-btn" href="/manage/plan">Plan & funding</a></Banner>}
+    {later && view?.activity?.reason && <Banner tone="info" icon="info" title="This contribution is waiting" text={view.activity.reason}><a class="m-btn" href={view.activity.href ?? '/manage/plan'}>{view.activity.href === '/manage/account' ? 'Account' : 'Plan & funding'}</a></Banner>}
+    {survey?.id === 'organisation-v1' && view?.canAnswer && <Banner tone="info" icon="building-2" title="Programme organisation connected" text={view.activity.display ? `${view.activity.display} is bound to the programme slot. GitHub confirmed you administer it.` : 'GitHub confirmed that you administer the organisation bound to the programme slot.'} />}
     {later && survey.id === 'quote-review-v1' && view?.canSave && <section class="m-sec" data-activity-quote><header><h2>The quote you are reviewing</h2></header><div class="b">
       {view.activity?.preview && <Receipt receipt={receiptOf(view.activity.preview.quote, { cadence: view.activity.preview.quote.cadence })} title={`Issued ${fmtDay(view.activity.preview.createdAt)}`} />}
       {!view.activity?.preview && <p class="m-note">No App-requested quote is retained here. You can describe a real quote you reviewed directly at Works; identify that quote and its review time in your private answer below.</p>}

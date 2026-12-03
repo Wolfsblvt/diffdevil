@@ -79,7 +79,7 @@ if (participation?.nextCharge) for (const row of presented.rows) if (row.term ==
 
           <ChooseStays model={model} choosing={choosing} tier={tier} />
 
-          {!presented.ended && !['reward-only', 'no-coverage'].includes(presented.key) && <section class="m-sec" data-funds><header><h2>What your plan funds</h2><span class="d">Your personal repositories, plus one organisation per slot</span></header><div class="b"><OrgSlots model={model} actions now={runtime.now()} /></div>
+          {!presented.ended && !['reward-only', 'no-coverage'].includes(presented.key) && <section id="organisation-capacity" class="m-sec" data-funds><header><h2>What your plan funds</h2><span class="d">Your personal repositories, plus one organisation per slot</span></header><div class="b"><OrgSlots model={model} actions now={runtime.now()} /></div>
             <footer><Icon name="info" size={13} /><span>Funding never grants GitHub access. A slot can be released, and an organisation's owner can disconnect or replace its funder. Organisations without a slot have no plan. Funding an organisation keeps your GitHub funding connection; sign-out keeps it too, and Account lets you disconnect it.</span></footer></section>}
 
           {presented.compareable && <section class="m-sec" data-compare><header><h2>Before you change plan</h2><span class="d">What would change in diffdevil, from your repositories today</span><span class="r"><div class="a-seg sm" role="group" aria-label="Compare with"><a href="/manage/plan?compare=" aria-current={compare !== 'free' ? 'true' : undefined}>{other}</a><a href="/manage/plan?compare=free" aria-current={compare === 'free' ? 'true' : undefined}>Free</a></div></span></header>

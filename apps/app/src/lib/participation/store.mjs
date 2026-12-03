@@ -20,6 +20,7 @@ function response(row) {
 function delivery(row) {
   if (!row) return null;
   return { responseId: row.response_id, eventId: row.event_id, userId: row.user_id, campaign: row.campaign_key, version: row.campaign_version, completedAt: row.completed_at,
+    ...(row.survey === 'organisation-v1' ? { survey: row.survey } : {}),
     state: row.state, outcome: row.outcome ?? null, attempts: row.attempts, nextAttemptAt: row.next_attempt_at ?? null, lastAttemptAt: row.last_attempt_at ?? null,
     lastStatus: row.last_status ?? null, linkId: row.link_id ?? null, rewardId: row.reward_id ?? null, receipt: row.receipt_json ? parse(row.receipt_json) ?? null : null };
 }
@@ -50,20 +51,28 @@ export class D1ParticipationStore {
    * Complete: the draft becomes the completion and its outbound delivery is written in the same batch. Concurrent or
    * repeated completion changes nothing (`already-completed`); the completion time is whole seconds, as Wirt admits it.
    */
-  async complete(userId, campaign, answers, sessionHash) {
+  async complete(userId, campaign, answers, sessionHash, prerequisite) {
     if (!await this.saveDraft(userId, campaign, answers, sessionHash)) return { result: 'already-completed' };
     const now = this.now();
     const guard = browserWriteGuard(userId, sessionHash, now);
+    // Close the race between the fresh authority read and the local commit without creating a second activity ledger.
+    const bindingGuard = prerequisite ? `AND EXISTS (SELECT 1 FROM commercial_links l JOIN commercial_bindings b ON b.link_id=l.link_id
+      LEFT JOIN user_service_connections c ON c.user_id=l.product_account
+      WHERE l.link_id=? AND l.product_account=? AND l.state='active' AND l.restored_at IS NULL
+      AND l.applied_epoch=? AND l.applied_version=? AND b.slot=? AND b.organisation_id=? AND b.authority_observed='present'
+      AND c.disconnected_at IS NULL)` : '';
+    const bindingValues = prerequisite ? [prerequisite.linkId, userId, prerequisite.order.epoch, prerequisite.order.version, prerequisite.slot, prerequisite.organisationId] : [];
     const completedAt = `${now.slice(0, 19)}Z`;
     const [updated] = await this.database.batch([
-      this.statement(`UPDATE participation_responses SET state='completed', answers_json=?, completed_at=?, updated_at=? WHERE user_id=? AND campaign_key=? AND campaign_version=? AND state='draft' AND (${guard.sql})`,
-        JSON.stringify(answers), completedAt, now, userId, campaign.key, campaign.version, ...guard.values),
-      this.statement(`INSERT INTO participation_deliveries (response_id, event_id, user_id, campaign_key, campaign_version, completed_at, state, attempts, next_attempt_at, created_at, updated_at)
-        SELECT response_id, ?, user_id, campaign_key, campaign_version, completed_at, 'pending', 0, ?, ?, ? FROM participation_responses
+      this.statement(`UPDATE participation_responses SET state='completed', answers_json=?, completed_at=?, updated_at=? WHERE user_id=? AND campaign_key=? AND campaign_version=? AND state='draft' AND (${guard.sql}) ${bindingGuard}`,
+        JSON.stringify(answers), completedAt, now, userId, campaign.key, campaign.version, ...guard.values, ...bindingValues),
+      this.statement(`INSERT INTO participation_deliveries (response_id, event_id, user_id, campaign_key, campaign_version, completed_at, state, attempts, next_attempt_at, created_at, updated_at, link_id)
+        SELECT response_id, ?, user_id, campaign_key, campaign_version, completed_at, 'pending', 0, ?, ?, ?, ? FROM participation_responses
         WHERE user_id=? AND campaign_key=? AND campaign_version=? AND state='completed' AND completed_at=? AND (${guard.sql}) ON CONFLICT(response_id) DO NOTHING`,
-      crypto.randomUUID(), now, now, now, userId, campaign.key, campaign.version, completedAt, ...guard.values)
+      crypto.randomUUID(), now, now, now, prerequisite?.linkId ?? null, userId, campaign.key, campaign.version, completedAt, ...guard.values)
     ]);
-    return (updated.meta?.changes ?? 0) === 1 ? { result: 'completed', completedAt } : { result: 'already-completed' };
+    if ((updated.meta?.changes ?? 0) === 1) return { result: 'completed', completedAt };
+    return { result: prerequisite && (await this.response(userId, campaign))?.state === 'draft' ? 'activity-unavailable' : 'already-completed' };
   }
 
   /** Remove the answers and keep the completion identity and time. The earned reward is not touched. */
@@ -79,9 +88,10 @@ export class D1ParticipationStore {
   async delivery(responseId) { return delivery(await this.statement('SELECT * FROM participation_deliveries WHERE response_id=?', responseId).first()); }
   async dueDeliveries({ userId, limit = 50 } = {}) {
     const now = this.now();
+    const select = 'SELECT d.*, r.survey FROM participation_deliveries d JOIN participation_responses r ON d.response_id=r.response_id';
     const rows = userId === undefined
-      ? await this.statement(`SELECT * FROM participation_deliveries WHERE state='pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY next_attempt_at LIMIT ?`, now, limit).all()
-      : await this.statement(`SELECT * FROM participation_deliveries WHERE state='pending' AND user_id=? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)`, userId, now).all();
+      ? await this.statement(`${select} WHERE d.state='pending' AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?) ORDER BY d.next_attempt_at LIMIT ?`, now, limit).all()
+      : await this.statement(`${select} WHERE d.user_id=? AND d.state='pending' AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)`, userId, now).all();
     return (rows.results ?? []).map(delivery);
   }
   /** Delivery waiting for a link moves forward as soon as the account is linked again. */

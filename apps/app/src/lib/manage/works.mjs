@@ -140,6 +140,20 @@ export function presentProjection(status, { works, ended = false } = {}) {
   }
   const componentStates = { available: 'Available', queued: 'Queued', active: 'Active reward', expired: 'Expired', ended: 'Ended', corrected: 'Corrected', withdrawn: 'Withdrawn', unknown: 'Unknown' };
   for (const component of status?.fundedComponents ?? []) {
+    if (component.funding === 'works-programme' || component.predecessor) {
+      const slot = status.capacity?.find(value => value.slot === component.id && value.funding === 'grant' && !value.componentUnavailable);
+      const active = component.state === 'active';
+      const bindable = slot && ['pro', 'business'].includes(status.plan) && !status.reconciling;
+      const standing = active ? (bindable && slot.binding ? 'Active' : 'Active unbound') : componentStates[component.state] ?? 'Unknown';
+      const dates = component.startsOn && component.endsOn ? `${fmtDay(component.startsOn)} through ${dayBefore(component.endsOn)}` : null;
+      const expected = component.state === 'queued' && component.expectedStartOn
+        ? `Expected start: ${fmtDay(component.expectedStartOn)} (forecast from Works)` : null;
+      const binding = active && !bindable ? (status.reconciling ? 'Binding is held while Works reconciles the plan.'
+        : !component.baseFunded ? 'Binding needs compatible base coverage confirmed by Works.' : 'Works has not confirmed a usable slot.')
+        : active && !slot?.binding ? 'Bind it under organisation capacity. The funded calendar continues.' : null;
+      rows.push({ term: component.name, value: standing, sub: [component.reason, dates, expected, binding].filter(Boolean).join(' · ') });
+      continue;
+    }
     const start = component.state === 'queued' ? `Starts automatically with compatible Pro or Business coverage${component.applicationDeadline ? ` before ${fmtDay(component.applicationDeadline) ?? '—'}` : ''}` : null;
     const term = component.endsOn ? `Through ${dayBefore(component.endsOn) ?? '—'}` : null;
     rows.push({ term: component.name, value: componentStates[component.state] ?? 'Unknown', sub: [component.reason, start, term].filter(Boolean).join(' · ') });
@@ -168,8 +182,8 @@ export function presentProjection(status, { works, ended = false } = {}) {
   const slotBanners = slotEnding.map(slot => {
     const component = slot.funding === 'grant' ? status?.fundedComponents?.find(value => value.id === slot.slot) : null;
     if (component) return { tone: 'warn', icon: 'info', title: `${component.name} ends on ${fmtDay(slot.pendingEndOn)}`,
-      text: slot.binding ? 'This reward-funded slot ends with its finite term. Its organisation will need another funded slot after that date; history and settings stay.'
-        : 'This reward-funded slot is open and currently funds no organisation. Its finite term ends on this date.',
+      text: slot.binding ? 'Its organisation will need another funded slot from that date. History and settings stay.'
+        : 'The slot currently funds no organisation. Its calendar continues until that date.',
       action: works?.relationship ? { label: 'Manage benefit at Works', href: works.relationship, destination: 'relationship', purpose: 'browse' } : null };
     return { tone: 'warn', icon: 'info', title: `Slot ${slot.slot.replace(/^slot-/u, '')} ends on ${fmtDay(slot.pendingEndOn)}`, text: `You removed it at Works. ${slot.binding?.display ?? 'Its organisation'} keeps ${tier} until then, then has no plan: its repositories stop, history and settings stay. Fund it another way, or move it to a slot you keep.`, action: works?.experience ? { label: 'Keep the slot at Works', href: works.experience, purpose: 'renewal' } : null };
   });

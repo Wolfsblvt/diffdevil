@@ -1185,6 +1185,8 @@ try {
     await page.locator('input[name="used"]').first().check();
     await page.getByRole('button', { name: 'Complete the survey', exact: true }).click();
     await page.waitForURL(/m=survey-completed/u);
+    // Let the redirected page finish its requests before taking its fixture Worker offline.
+    await page.waitForLoadState('networkidle');
     await stopWorker();
     const readDelivery = () => JSON.parse(executeLocal(`SELECT response_id,event_id,campaign_key,campaign_version,completed_at,state,outcome FROM participation_deliveries WHERE campaign_key='${QA_CAMPAIGN.key}'`, STATE, { json: true }))[0].results[0];
     const original = readDelivery();

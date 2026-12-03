@@ -27,10 +27,13 @@ export function readCampaign(value) {
   if (activity && (!Number.isSafeInteger(spec.participantUserId) || spec.participantUserId < 1)) problem('later activities require the selected authenticated participantUserId in private server configuration.');
   if (typeof spec.name !== 'string' || spec.name.length === 0 || spec.name.length > 80) problem('name is the short public name of the survey.');
   if (activity && spec.name !== ACTIVITIES[spec.survey].name) problem('later activity name must match its selected public name.');
+  if (spec.survey === 'organisation-v1' && spec.programmeKey !== undefined
+    && (typeof spec.programmeKey !== 'string' || !KEY.test(spec.programmeKey))) problem('programmeKey must match the prerequisite programme key registered at Works.');
   if (!instant(spec.opensAt) || !instant(spec.closesAt) || Date.parse(spec.closesAt) <= Date.parse(spec.opensAt)) problem('opensAt and closesAt are UTC instants, closesAt after opensAt.');
   if (!activity && (!days(spec.inviteAfterDays, 0) || !days(spec.reminderAfterDays, 1))) problem('inviteAfterDays (0-120) and reminderAfterDays (1-120) are whole days.');
   return Object.freeze({ key: spec.key, version: spec.version, survey: spec.survey, name: spec.name, opensAt: spec.opensAt, closesAt: spec.closesAt,
-    ...(activity ? { participantUserId: spec.participantUserId } : { inviteAfterDays: spec.inviteAfterDays, reminderAfterDays: spec.reminderAfterDays }) });
+    ...(activity ? { participantUserId: spec.participantUserId } : { inviteAfterDays: spec.inviteAfterDays, reminderAfterDays: spec.reminderAfterDays }),
+    ...(spec.survey === 'organisation-v1' && spec.programmeKey ? { programmeKey: spec.programmeKey } : {}) });
 }
 
 /** A-only later activities are opt-in server configuration, independent of the original A/B survey. */

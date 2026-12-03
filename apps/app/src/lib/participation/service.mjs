@@ -9,7 +9,7 @@ import { windowOf } from './campaign.mjs';
 import { missingForCompletion, surveyOf } from './survey.mjs';
 import { quoteRealDeadline, readCommercialClock, readProjectionBetaGrants, readProjectionCommercialTimeZone, sha256Hex } from '../../../../github-app/commercial-wirt.mjs';
 import { accessContains, operationDate } from './calendar.mjs';
-import { activityReadiness, audienceAllows } from './activity.mjs';
+import { activityReadiness, audienceAllows, organisationProgramme } from './activity.mjs';
 
 const DAY = 86_400_000;
 // The same bounded backoff as Wirt reports, but a completion is never abandoned: after the last step it keeps that pace.
@@ -30,11 +30,13 @@ export function betaAccessWindows(status) {
  * Whether this account takes part: linked to Works with a Pro relationship (the beta grant, a paid Pro subscription or
  * one that has ended). Business is not part of this reward. A held or unreadable status is `unknown`, never `no`.
  */
-export function eligibilityOf(commercial) {
+export function eligibilityOf(commercial, campaign) {
   if (!commercial || commercial.standing !== 'available' || !commercial.status) return 'unknown';
   const status = commercial.status;
   if (!status.linked) return 'not-linked';
-  if (status.reconciling || !status.commercial) return 'unknown';
+  if (status.reconciling) return 'unknown';
+  if (campaign?.survey === 'organisation-v1' && organisationProgramme(campaign, status)) return 'participant';
+  if (!status.commercial) return 'unknown';
   return status.commercial.tier === 'pro' ? 'participant' : 'not-pro';
 }
 
@@ -77,7 +79,7 @@ export function createParticipation({ store, commercial, campaign, now = () => n
       if (!audienceAllows(campaign, userId)) return { eligibility: 'not-invited', canAnswer: false, canSave: false, completed: false };
       const [response, prompt] = await Promise.all([store.response(userId, campaign), store.prompt(userId, campaign)]);
       const delivery = response?.state === 'completed' ? await store.delivery(response.responseId) : null;
-      const eligibility = eligibilityOf(commercialStanding);
+      const eligibility = eligibilityOf(commercialStanding, campaign);
       const status = commercialStanding?.status ?? null;
       const projected = status?.linked ? rewardFor(campaign, status.participationRewards) : null;
       const receipt = delivery?.state === 'accepted' && delivery.receipt ? delivery.receipt : null;
@@ -89,6 +91,7 @@ export function createParticipation({ store, commercial, campaign, now = () => n
       const stage = eligibility === 'participant' && window === 'open' && !completed && usedEnough({ access, observed, timeZone: status?.betaTimeZone }) ? promptStage(prompt) : null;
       const activity = eligibility === 'participant' && window === 'open' && !completed ? await activityReadiness({ campaign, store, userId, status }) : null;
       return { campaign, survey, window, eligibility, proactiveEligibility: access === null ? 'unknown' : access.length ? 'known' : 'not-beta', response, delivery, completed, invitation: stage, prompt,
+        ...(campaign.survey === 'organisation-v1' ? { commercialStatus: status } : {}),
         // Wirt's projected facts are the reward; its answer to our own delivery stands in only until a projection carries it.
         reward: projected ?? receipt, rewardSource: projected ? 'projection' : receipt ? 'receipt' : null,
         activity, canSave: eligibility === 'participant' && window === 'open' && !completed,
@@ -116,7 +119,7 @@ export function createParticipation({ store, commercial, campaign, now = () => n
 
     async saveDraft({ userId, commercial: commercialStanding, answers, sessionHash }) {
       if (!audienceAllows(campaign, userId)) return 'not-eligible';
-      if (eligibilityOf(commercialStanding) !== 'participant') return 'not-eligible';
+      if (eligibilityOf(commercialStanding, campaign) !== 'participant') return 'not-eligible';
       if (windowOf(campaign, now()) !== 'open') return 'closed';
       return await store.saveDraft(userId, campaign, answers, sessionHash) ? 'saved' : 'already-completed';
     },
@@ -124,13 +127,20 @@ export function createParticipation({ store, commercial, campaign, now = () => n
     /** Complete the survey: the response and its outbound completion fact commit together. The caller then tries delivery. */
     async complete({ userId, commercial: commercialStanding, answers, sessionHash }) {
       if (!audienceAllows(campaign, userId)) return 'not-eligible';
-      if (eligibilityOf(commercialStanding) !== 'participant') return 'not-eligible';
+      if (eligibilityOf(commercialStanding, campaign) !== 'participant') return 'not-eligible';
       if (windowOf(campaign, now()) !== 'open') return 'closed';
       if ((await store.response(userId, campaign))?.state === 'completed') return 'already-completed';
       if (missingForCompletion(survey, answers).length > 0) { await store.saveDraft(userId, campaign, answers, sessionHash); return 'incomplete'; }
       const activity = await activityReadiness({ campaign, store, userId, status: commercialStanding?.status });
-      if (activity.state !== 'ready') { await store.saveDraft(userId, campaign, answers, sessionHash); return 'activity-unavailable'; }
-      const { result } = await store.complete(userId, campaign, answers, sessionHash);
+      const organisation = campaign.survey === 'organisation-v1';
+      const order = commercialStanding?.status?.order;
+      const linkId = commercialStanding?.linkId;
+      if (activity.state !== 'ready' || (organisation && (!commercialStanding.programmeCurrent || !order || !linkId))) {
+        await store.saveDraft(userId, campaign, answers, sessionHash);
+        return 'activity-unavailable';
+      }
+      const prerequisite = organisation ? { order, linkId, slot: activity.slot, organisationId: activity.organisationId } : undefined;
+      const { result } = await store.complete(userId, campaign, answers, sessionHash, prerequisite);
       return result;
     },
 
@@ -172,21 +182,25 @@ export function createParticipation({ store, commercial, campaign, now = () => n
 /** The existing durable outbox outlives campaign configuration for admitting new responses. */
 export function createParticipationDelivery({ store, commercial, now = () => new Date().toISOString() }) {
   async function deliver(row) {
-    const outcome = await commercial.deliverParticipation({ userId: row.userId, completion: { campaign: row.campaign, version: row.version, eventId: row.eventId, completionId: row.responseId, completedAt: row.completedAt } })
+    const originalLinkId = row.survey === 'organisation-v1' ? row.linkId ?? undefined : undefined;
+    const outcome = await commercial.deliverParticipation({ userId: row.userId, originalLinkId,
+      completion: { campaign: row.campaign, version: row.version, eventId: row.eventId, completionId: row.responseId, completedAt: row.completedAt } })
       .catch(() => ({ kind: 'unknown' }));
     const attempts = row.attempts + 1;
+    // The programme row's link identifies the original binding, including after a retry through another link.
+    const linkId = originalLinkId === undefined ? outcome.linkId ?? null : null;
     if (ACCEPTED.has(outcome.kind)) {
-      const recorded = await store.recordAttempt(row.responseId, { state: 'accepted', outcome: outcome.kind, attempts, status: outcome.status ?? null, linkId: outcome.linkId ?? null, rewardId: outcome.reward?.id || null, receipt: outcome.reward ?? null });
+      const recorded = await store.recordAttempt(row.responseId, { state: 'accepted', outcome: outcome.kind, attempts, status: outcome.status ?? null, linkId, rewardId: outcome.reward?.id || null, receipt: outcome.reward ?? null });
       return recorded ? outcome.kind : 'skipped';
     }
     if (outcome.kind === 'refused') {
-      const recorded = await store.recordAttempt(row.responseId, { state: 'refused', outcome: 'refused', attempts, status: outcome.status ?? null, linkId: outcome.linkId ?? null });
+      const recorded = await store.recordAttempt(row.responseId, { state: 'refused', outcome: 'refused', attempts, status: outcome.status ?? null, linkId });
       return recorded ? 'refused' : 'skipped';
     }
     const kind = RETRY.has(outcome.kind) ? outcome.kind : 'unknown';
     const delay = BACKOFF_SECONDS[Math.min(attempts, BACKOFF_SECONDS.length) - 1];
     const nextAttemptAt = new Date(Date.parse(now()) + delay * 1000).toISOString();
-    const recorded = await store.recordAttempt(row.responseId, { state: 'pending', outcome: kind, attempts, nextAttemptAt, status: outcome.status ?? null, linkId: outcome.linkId ?? null });
+    const recorded = await store.recordAttempt(row.responseId, { state: 'pending', outcome: kind, attempts, nextAttemptAt, status: outcome.status ?? null, linkId });
     return recorded ? kind : 'skipped';
   }
   return {

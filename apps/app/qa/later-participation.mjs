@@ -5,7 +5,8 @@ import { rewardForms } from '../tests/fixtures/reward-forms.mjs';
 import { COMMERCIAL_BETA, QA_CAMPAIGN } from './participation.mjs';
 
 export const LATER_CAMPAIGNS = Object.entries(ACTIVITIES).map(([survey, activity]) => ({ ...QA_CAMPAIGN,
-  key: `qa-later-${survey}`, survey, name: activity.name, participantUserId: 123 }));
+  key: `qa-later-${survey}`, survey, name: activity.name, participantUserId: 123,
+  ...(survey === 'organisation-v1' ? { programmeKey: 'qa-organisation-programme' } : {}) }));
 const formFor = { 'return-v1': 'continuous', 'walkthrough-v1': 'time', 'quote-review-v1': 'protectedPrice', 'ongoing-v1': 'finite', 'organisation-v1': 'component' };
 const rewards = LATER_CAMPAIGNS.map(campaign => {
   const reward = rewardForms(campaign.key)[formFor[campaign.survey]];
@@ -23,9 +24,11 @@ const rewards = LATER_CAMPAIGNS.map(campaign => {
   return { campaign: campaign.key, version: campaign.version, reward };
 });
 export const LATER_COMMERCIAL = { ...COMMERCIAL_BETA,
-  capacity: [{ slot: 'slot-included', funding: 'included', binding: null }, { slot: 'reward-component:1', funding: 'grant', binding: null }],
-  fundedComponents: [{ component_id: 'reward-component:1', funding: 'participation-reward', component_kind: 'paid-subject', capacity_type: 'organisation',
-    name: 'Additional organisation capacity', reason: 'Funded by your Organisation setup thank-you reward.', state: 'active', starts_on: '2026-10-20', ends_on: '2026-11-19', application_deadline: null }],
+  capacity: [{ slot: 'slot-included', funding: 'included', binding: null }, { slot: 'programme-component:1', funding: 'grant', binding: null }],
+  fundedComponents: [{ component_id: 'programme-component:1', funding: 'works-programme', component_kind: 'paid-subject', capacity_type: 'organisation',
+    programme: { key: 'qa-organisation-programme' },
+    name: 'Organisation setup programme capacity', reason: 'Temporarily funded for the diffdevil organisation setup programme.', state: 'active',
+    funded: true, base_funded: true, usable: false, starts_on: '2026-10-20', ends_on: '2026-11-19', application_deadline: null }],
   participation: { ...COMMERCIAL_BETA.participation, activities: rewards } };
 
 export async function laterParticipationJourney({ page, go, check, shot, ORIGIN }) {
@@ -103,17 +106,17 @@ export async function laterParticipationJourney({ page, go, check, shot, ORIGIN 
   check('organisation form reports Active unbound without restarting its calendar', await page.getByRole('button', { name: 'Complete this contribution' }).isDisabled()
     && /Active unbound.*calendar continues/isu.test(await page.locator('.m-stack').innerText()));
   await capture('later-organisation-unbound');
-  await go('/manage/plan');
-  const capacity = page.locator('.m-org').filter({ has: page.locator('input[name="slot"][value="reward-component:1"]') });
+  await page.locator('a[href="/manage/plan#organisation-capacity"]').click();
+  const capacity = page.locator('.m-org').filter({ has: page.locator('input[name="slot"][value="programme-component:1"]') });
   await capacity.locator('select[name="organisation"]').selectOption('7001');
-  await capacity.getByRole('button', { name: 'Fund', exact: true }).click();
+  await capacity.getByRole('button', { name: 'Bind organisation', exact: true }).click();
   await page.waitForURL(/m=bound/u);
   await go(path('organisation-v1')); await fill();
-  check('the actual binding route stays usable without bypassing the unresolved programme-unit premise', await page.getByRole('button', { name: 'Complete this contribution' }).isDisabled()
-    && /present organisation authority.*unit provenance/isu.test(await page.locator('.m-stack').innerText()));
-  await page.getByRole('button', { name: 'Save and finish later' }).click();
-  await page.waitForURL(/m=survey-saved/u);
-  check('the additional organisation keeps its separate draft without claiming completion', await page.locator('textarea[name="authority"]').inputValue().then(value => value.includes('Synthetic task account'))
+  check('the programme presents the current bound organisation and releases the contribution form', await page.getByRole('button', { name: 'Complete this contribution' }).isEnabled()
+    && /programme organisation connected/iu.test(await page.locator('.m-stack').innerText()));
+  await page.getByRole('button', { name: 'Complete this contribution' }).click();
+  await page.waitForURL(/m=survey-activity-unavailable/u);
+  check('missing current Works proof leaves the private draft ready to retry', await page.locator('textarea[name="authority"]').inputValue().then(value => value.includes('Synthetic task account'))
     && await page.locator('[data-survey-answers]').count() === 0);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await go(path('organisation-v1'));
