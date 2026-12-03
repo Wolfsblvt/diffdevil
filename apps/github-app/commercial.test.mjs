@@ -161,7 +161,7 @@ function wirtDouble(clock) {
     if (match[2] === '/participation-completions/replay') {
       if (!state.replayParticipation) return respond(404, {});
       const answer = state.replayParticipation(JSON.parse(text), link);
-      return answer ? respond(200, answer) : respond(409, {});
+      return typeof answer === 'number' ? respond(answer, {}) : respond(200, answer);
     }
     const report = JSON.parse(text);
     // Wirt's report shape: authority is present|absent|unknown, a label only with present authority,
@@ -536,19 +536,22 @@ test('a restored programme completion crosses Works accounts only through an exa
     clock.value = '2027-03-01T06:01:20.000Z';
     wirt.state.replayParticipation = (completion, link) => {
       const original = issued.find(value => value.completion.event_id === completion.event_id);
-      return original?.recipient === link.owner && original.productAccount === link.productAccount
-        && isDeepStrictEqual(original.completion, completion) ? receipt('replayed') : null;
+      if (original?.recipient !== link.owner || original.productAccount !== link.productAccount) return 404;
+      return isDeepStrictEqual(original.completion, completion) ? receipt('replayed') : 409;
     };
-    assert.deepEqual(await flush(), ['link-required', 'link-required']);
+    assert.deepEqual(await flush(), ['unavailable', 'unavailable']);
     assert.equal((await store.delivery(fact.completion_id)).receipt, null);
     assert.equal((await store.delivery(unissued.completion_id)).receipt, null);
+    assert.deepEqual(await flush(), [], 'a replay refusal on an active link keeps the normal retry delay');
     await unlink();
+    clock.value = '2027-03-01T06:06:20.000Z';
+    assert.deepEqual(await flush(), ['link-required', 'link-required']);
 
     // Consolidation moves recipient custody while keeping the event, occurrence, and original source link.
     issued[0].recipient = 76;
     const canonical = await establish(76);
     const result = await flush();
-    assert.deepEqual(result.sort(), ['link-required', 'replayed']);
+    assert.deepEqual(result.sort(), ['replayed', 'unavailable']);
     const delivered = await store.delivery(fact.completion_id);
     assert.equal(delivered.linkId, originalLink);
     assert.equal(delivered.eventId, fact.event_id);
@@ -565,6 +568,11 @@ test('a restored programme completion crosses Works accounts only through an exa
     assert.deepEqual(JSON.parse(replay.text), fact);
     assert.equal(replay.headers.get('x-wirt-product-account'), String(USER));
 
+    const mismatch = await commercial.deliverParticipation({ userId: USER, originalLinkId: originalLink,
+      completion: { campaign: fact.campaign, version: fact.version, eventId: fact.event_id, completionId: fact.completion_id, completedAt: '2027-03-01T06:00:21Z' } });
+    assert.deepEqual(mismatch, { kind: 'unavailable', linkId: canonical, status: 409 },
+      'an immutable mismatch keeps delivery pending without asking the owner to relink an active relationship');
+
     wirt.state.replayParticipation = () => receipt('accepted');
     const invalidReplay = await commercial.deliverParticipation({ userId: USER, originalLinkId: originalLink,
       completion: { campaign: fact.campaign, version: fact.version, eventId: fact.event_id, completionId: fact.completion_id, completedAt } });
@@ -574,7 +582,7 @@ test('a restored programme completion crosses Works accounts only through an exa
     const legacy = await seedCompletion('synthetic-legacy-organisation', null);
     wirt.state.completeParticipation = completion => ({ ...receipt('accepted'), event_id: completion.event_id,
       reward: { ...reward, basis: { ...reward.basis, campaign: { ...reward.basis.campaign, key: completion.campaign } } } });
-    assert.deepEqual((await flush()).sort(), ['accepted', 'unavailable']);
+    assert.deepEqual(await flush(), ['accepted']);
     assert.equal((await store.delivery(legacy.completion_id)).linkId, canonical, 'older outbox rows without an original link retain ordinary delivery');
   } finally { await source.runtime.dispose(); }
 });

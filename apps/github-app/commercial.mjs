@@ -837,7 +837,8 @@ export function createCommercialService({ store, wirt, signing, authorization, p
       }
       if (result.kind === 'refused') {
         // A campaign reward on this account cannot establish that it came from this event.
-        if (replayOnly) return { kind: result.status === 404 ? 'unavailable' : 'link-required', linkId: link.link_id, status: result.status };
+        // A replay refusal does not establish that the current link ended.
+        if (replayOnly) return { kind: 'unavailable', linkId: link.link_id, status: result.status };
         let current;
         try { current = await wirt.rewards({ linkId: link.link_id, productAccount: link.product_account }); } catch { current = undefined; }
         const reward = current?.kind === 'rewards' ? current.rewards.find(value => value?.available !== false && value?.campaign?.key === completion.campaign) : undefined;

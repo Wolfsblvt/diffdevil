@@ -178,9 +178,15 @@ export function presentReward(view, { now, protectedPrice = false, commercialClo
     case 'closed': card.title = 'The survey has closed'; card.lines.push('It closed before it was completed, so it earned no reward. Your saved answers can still be deleted.'); card.tone = 'muted'; break;
     case 'saved': card.title = 'Completion saved · reward on its way'; card.lines.push('Your survey is complete. diffdevil is passing the completion to Wolfsblvt Works, which issues the reward. You don\'t need to do anything.'); break;
     case 'pending': card.title = 'Completion saved · reward delivery pending'; card.lines.push('Works hasn\'t confirmed the reward yet. diffdevil keeps trying with the same completion, so it can never be issued twice. You don\'t need to send the survey again.'); break;
-    case 'link-required': card.title = 'Completion saved · link Works to receive it'; card.lines.push(view.survey?.id === 'organisation-v1'
-      ? 'Reconnect the Works account you used for the programme. diffdevil can then deliver the same completion.'
-      : 'Your account isn\'t linked to a Wolfsblvt Works account right now, so the reward has nowhere to go. Link it again and the same completion is delivered.'); card.tone = 'warn'; break;
+    case 'link-required': {
+      const programme = view.survey?.id === 'organisation-v1';
+      card.title = programme ? 'Completion saved · link Works to retry' : 'Completion saved · link Works to receive it';
+      card.lines.push(programme
+        ? 'Link your Works account so diffdevil can retry the saved completion.'
+        : 'Your account isn\'t linked to a Wolfsblvt Works account right now, so the reward has nowhere to go. Link it again and the same completion is delivered.');
+      card.tone = 'warn';
+      break;
+    }
     case 'refused': card.title = 'Works didn\'t accept this completion'; card.lines.push('Works answered that this completion can\'t earn the reward, for example because the campaign had closed or the reward already belongs to another Works account. Your answers are still yours; nothing was charged.'); card.tone = 'warn'; break;
     case 'unknown': card.title = 'Completion saved · reward standing unavailable'; card.lines.push('Works confirmed the completion, but the reward\'s current standing can\'t be read right now. Nothing changes because of that; it appears here when Works answers.'); break;
     case 'unavailable': card.title = 'Reward details unavailable'; card.lines.push('Works sent a reward this App cannot read. Other readable rewards remain available. Review this reward at Works; no choice, price or entitlement is inferred here.'); card.tone = 'warn'; break;
