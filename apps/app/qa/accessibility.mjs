@@ -179,8 +179,13 @@ export async function accessibilityJourney({ page, check, go, settled, shot, OUT
       check('Hero: pointer movement does not write a live announcement', await page.locator('[data-chart="hero"] [data-announce]').innerText() === prior);
     }
     await qualifyFrame('accessible Overview', '[data-chart-id="volume"]');
+    const volumeName = /Change volume: .*two-day buckets/u;
+    check('Change volume: the 30-day chart names its two-day buckets', await page.getByRole('application', { name: volumeName }).count() === 1);
     await page.getByRole('link', { name: '7 days', exact: true }).focus(); await page.keyboard.press('Enter');
     await page.waitForURL(url => url.searchParams.get('per') === '7d'); await settled();
+    check('Change volume: the retained plot names daily marks after the period changes',
+      await page.getByRole('application', { name: /Change volume: .*between days,/u }).count() === 1
+        && await page.getByRole('application', { name: volumeName }).count() === 0);
     await hero.focus(); await page.keyboard.press('ArrowLeft');
     check('Hero: keyboard announcements survive an in-place period change', await page.locator('[data-chart="hero"] [data-announce]').count() > 0
       && (await page.locator('[data-chart="hero"] [data-announce]').innerText()).includes(await page.locator('[data-hero-dl]').innerText()));
@@ -197,6 +202,11 @@ export async function accessibilityJourney({ page, check, go, settled, shot, OUT
       const href = new URL(await current.getAttribute('href'), ORIGIN).href;
       check(`${path}: browser navigation exposes Manage and its current link`, nodes.some(node => node.role?.value === 'navigation' && node.name?.value === 'Manage')
         && nodes.some(node => node.role?.value === 'link' && node.name?.value && node.properties?.some(property => property.name === 'url' && property.value.value === href)));
+      if (path === '/manage') {
+        const overview = page.getByRole('navigation', { name: 'Manage', exact: true });
+        check('Manage Overview: the link name explains the visible attention count',
+          await overview.getByRole('link', { name: /^Overview, [1-9]\d* .* a decision$/u }).count() === 1);
+      }
       const unnamed = nodes.filter(node => ['button', 'textbox', 'combobox', 'checkbox', 'radio'].includes(node.role?.value) && !node.name?.value);
       check(`${path}: browser-exposed form controls have names`, unnamed.length === 0, JSON.stringify(unnamed));
     }
@@ -221,6 +231,7 @@ export async function accessibilityJourney({ page, check, go, settled, shot, OUT
       check('Pending data: Chromium exposes busy standing and a truthful loading status with navigation available',
         pending.some(node => node.properties?.some(property => property.name === 'busy' && [true, 1].includes(property.value.value)))
           && await page.getByRole('link', { name: 'Pull requests', exact: true }).count() > 0
+          && /waiting/u.test(await page.locator('.a-scope').innerText())
           && /Loading current data/u.test(await page.locator('[data-loading-status]').innerText()));
       release();
       await page.locator('[data-loading-retry]:visible').waitFor();
@@ -228,6 +239,8 @@ export async function accessibilityJourney({ page, check, go, settled, shot, OUT
       check('Unavailable data: browser text and live status distinguish it from zero and expose Retry',
         failed.some(node => /Data could not load/u.test(node.name?.value ?? ''))
           && /unavailable, not zero/u.test(await page.locator('[data-loading-status]').innerText())
+          && /All repositories.*90 days.*unavailable/u.test(await page.locator('.a-scope').innerText())
+          && !/waiting/u.test(await page.locator('.a-scope').innerText())
           && /Retry is available/u.test(await page.locator('[data-live-region]').innerText()));
       await shot('keyboard-unavailable');
     } finally { release(); await page.unroute(`${ORIGIN}/**`, intercept); }

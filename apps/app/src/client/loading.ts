@@ -43,6 +43,8 @@ export function loadAnalyticalDocument(): void {
   const url = documentUrl(loading.dataset.url!);
   const current = () => loading.isConnected && acquisitionKey(location.href) === acquisitionKey(url);
   const region = loading.querySelector<HTMLElement>('[data-analytical-region]')!;
+  const scopeStatus = loading.querySelector<HTMLElement>('[data-loading-scope]')!;
+  const waitingScope = scopeStatus.textContent;
   const status = region.querySelector<HTMLElement>('[data-loading-status]')!;
   const retry = region.querySelector<HTMLButtonElement>('[data-loading-retry]')!;
 
@@ -72,6 +74,7 @@ export function loadAnalyticalDocument(): void {
     const wasRetryFocused = document.activeElement === retry;
     retry.hidden = true;
     region.setAttribute('aria-busy', 'true');
+    scopeStatus.textContent = waitingScope;
     status.textContent = 'Loading current data… Measurements and populations have not answered yet.';
     if (!await swapTo(url, { reason: 'initial' })) return;
     announce('Data loaded.');
@@ -87,6 +90,7 @@ export function loadAnalyticalDocument(): void {
   document.addEventListener('diffdevil:load-failed', () => {
     if (!current()) return;
     region.setAttribute('aria-busy', 'false');
+    scopeStatus.textContent = 'current data unavailable';
     status.textContent = 'Data could not load. Measurements and populations are unavailable, not zero. Retry this view or use the navigation.';
     retry.hidden = false;
     announce('Data could not load. Retry is available.');
