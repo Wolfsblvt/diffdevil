@@ -37,6 +37,15 @@ export class GitHubRequestError extends DiffdevilError {
       phase, severity: 'error', message, ...(status === undefined ? {} : { details: { status } }) });
   }
 }
+/**
+ * GitHub answers `/repos/<owner>/<repo>/<tail>` pagination with the same collection under
+ * `/repositories/<id>/<tail>`. Return that numeric id only when the tail is identical; any other
+ * path stays an escape. The caller pins the id so later pages cannot switch repositories.
+ */
+function numericRepositoryPath(firstPath: string, nextPath: string): string | undefined {
+  const named = /^\/repos\/[^/]+\/[^/]+(\/.*)$/u.exec(firstPath), numeric = /^\/repositories\/(\d+)(\/.*)$/u.exec(nextPath);
+  return named && numeric && named[1] === numeric[2] ? numeric[1] : undefined;
+}
 /** A narrowly configured HTTP transport. Reads may retry; writes never retry blindly. */
 export class GitHubClient {
   readonly apiUrl: string;
@@ -160,7 +169,7 @@ export class GitHubClient {
   /** Follow only same-endpoint, same-origin pagination. Never treat a provider URL as authority. */
   async list(route: string, options: { maximumItems?: number } = {}): Promise<{ items: unknown[]; truncated: boolean }> {
     const first = this.url(route), visited = new Set<string>(), items: unknown[] = [];
-    let next: URL | undefined = first, bytes = 0;
+    let next: URL | undefined = first, bytes = 0, repositoryId: string | undefined;
     while (next) {
       if (visited.has(next.href)) fail('E_GITHUB_PAGINATION', 'GitHub repeated a pagination link.', 'source');
       visited.add(next.href);
@@ -178,7 +187,9 @@ export class GitHubClient {
       if (target) {
         let url: URL;
         try { url = new URL(target, first); } catch { fail('E_GITHUB_PAGINATION', 'GitHub pagination URL is invalid.', 'source'); }
-        if (url.origin !== first.origin || url.pathname !== first.pathname || url.username || url.password || url.hash) fail('E_GITHUB_PAGINATION', 'GitHub pagination escaped the selected endpoint.', 'source');
+        const numeric = url.pathname === first.pathname ? undefined : numericRepositoryPath(first.pathname, url.pathname);
+        if (numeric !== undefined) { repositoryId ??= numeric; }
+        if (url.origin !== first.origin || (url.pathname !== first.pathname && (numeric === undefined || numeric !== repositoryId)) || url.username || url.password || url.hash) fail('E_GITHUB_PAGINATION', 'GitHub pagination escaped the selected endpoint.', 'source');
         for (const [key, value] of first.searchParams) if (key !== 'page' && key !== 'per_page' && url.searchParams.get(key) !== value) fail('E_GITHUB_PAGINATION', 'GitHub pagination changed the selected query.', 'source');
         for (const [key] of url.searchParams) if (!first.searchParams.has(key) && key !== 'page' && key !== 'per_page') fail('E_GITHUB_PAGINATION', 'GitHub pagination added an unexpected query.', 'source');
         next = url;

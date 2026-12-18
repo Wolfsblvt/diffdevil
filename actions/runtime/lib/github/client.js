@@ -13,6 +13,15 @@ export class GitHubRequestError extends DiffdevilError {
         this.ambiguous = ambiguous;
     }
 }
+/**
+ * GitHub answers `/repos/<owner>/<repo>/<tail>` pagination with the same collection under
+ * `/repositories/<id>/<tail>`. Return that numeric id only when the tail is identical; any other
+ * path stays an escape. The caller pins the id so later pages cannot switch repositories.
+ */
+function numericRepositoryPath(firstPath, nextPath) {
+    const named = /^\/repos\/[^/]+\/[^/]+(\/.*)$/u.exec(firstPath), numeric = /^\/repositories\/(\d+)(\/.*)$/u.exec(nextPath);
+    return named && numeric && named[1] === numeric[2] ? numeric[1] : undefined;
+}
 /** A narrowly configured HTTP transport. Reads may retry; writes never retry blindly. */
 export class GitHubClient {
     apiUrl;
@@ -175,7 +184,7 @@ export class GitHubClient {
     /** Follow only same-endpoint, same-origin pagination. Never treat a provider URL as authority. */
     async list(route, options = {}) {
         const first = this.url(route), visited = new Set(), items = [];
-        let next = first, bytes = 0;
+        let next = first, bytes = 0, repositoryId;
         while (next) {
             if (visited.has(next.href))
                 fail('E_GITHUB_PAGINATION', 'GitHub repeated a pagination link.', 'source');
@@ -206,7 +215,11 @@ export class GitHubClient {
                 catch {
                     fail('E_GITHUB_PAGINATION', 'GitHub pagination URL is invalid.', 'source');
                 }
-                if (url.origin !== first.origin || url.pathname !== first.pathname || url.username || url.password || url.hash)
+                const numeric = url.pathname === first.pathname ? undefined : numericRepositoryPath(first.pathname, url.pathname);
+                if (numeric !== undefined) {
+                    repositoryId ??= numeric;
+                }
+                if (url.origin !== first.origin || (url.pathname !== first.pathname && (numeric === undefined || numeric !== repositoryId)) || url.username || url.password || url.hash)
                     fail('E_GITHUB_PAGINATION', 'GitHub pagination escaped the selected endpoint.', 'source');
                 for (const [key, value] of first.searchParams)
                     if (key !== 'page' && key !== 'per_page' && url.searchParams.get(key) !== value)
