@@ -55,22 +55,24 @@ test('GitHub client refuses cross-origin and changed-endpoint pagination before 
     assert.equal(calls, 1);
   }
 });
-test('GitHub client follows GitHub numeric repository links as pages of the same collection', async () => {
-  const requested = [];
-  const client = new GitHubClient({ fetch: async input => {
-    const url = new URL(String(input)); requested.push(url.pathname + url.search);
-    return url.searchParams.get('page') === '2' ? json([{ n: 2 }]) : json([{ n: 1 }], 200, { link: '<https://api.github.com/repositories/599524116/pulls/6/files?per_page=100&page=2>; rel="next"' });
-  } });
-  const result = await client.list('/repos/test/repo/pulls/6/files?per_page=100');
-  assert.deepEqual(result.items, [{ n: 1 }, { n: 2 }]);
-  assert.deepEqual(requested, ['/repos/test/repo/pulls/6/files?per_page=100', '/repositories/599524116/pulls/6/files?per_page=100&page=2']);
+test('GitHub client follows GitHub numeric repository links as pages of the selected path, never requesting the numeric path', async () => {
+  for (const [root, link] of [['', 'https://api.github.com/repositories/599524116/pulls/6/files?per_page=100&page=2'], ['/api/v3', 'https://ghe.example/api/v3/repositories/7/pulls/6/files?per_page=100&page=2']]) {
+    const requested = [];
+    const client = new GitHubClient({ apiUrl: root ? 'https://ghe.example/api/v3' : undefined, fetch: async input => {
+      const url = new URL(String(input)); requested.push(url.pathname + url.search);
+      return url.searchParams.get('page') === '2' ? json([{ n: 2 }]) : json([{ n: 1 }], 200, { link: `<${link}>; rel="next"` });
+    } });
+    const result = await client.list('/repos/test/repo/pulls/6/files?per_page=100');
+    assert.deepEqual(result.items, [{ n: 1 }, { n: 2 }]);
+    assert.deepEqual(requested, [`${root}/repos/test/repo/pulls/6/files?per_page=100`, `${root}/repos/test/repo/pulls/6/files?per_page=100&page=2`]);
+  }
 });
-test('GitHub client still refuses numeric links to another endpoint or a switched repository id', async () => {
-  for (const [next, followUp] of [['/repositories/1/issues?per_page=100&page=2'], ['/repositories/1/pulls/6/files?per_page=100&page=2', '/repositories/2/pulls/6/files?per_page=100&page=3'], ['/repositories/x/pulls/6/files?per_page=100&page=2']]) {
+test('GitHub client still refuses numeric links to another endpoint or with a non-numeric id', async () => {
+  for (const next of ['/repositories/1/issues?per_page=100&page=2', '/repositories/x/pulls/6/files?per_page=100&page=2']) {
     let calls = 0;
-    const client = new GitHubClient({ fetch: async () => { calls++; return json([], 200, { link: `<https://api.github.com${calls === 1 ? next : followUp}>; rel="next"` }); } });
+    const client = new GitHubClient({ fetch: async () => { calls++; return json([], 200, { link: `<https://api.github.com${next}>; rel="next"` }); } });
     await assert.rejects(client.list('/repos/test/repo/pulls/6/files?per_page=100'), /escaped/);
-    assert.equal(calls, followUp ? 2 : 1);
+    assert.equal(calls, 1);
   }
 });
 test('GitHub client detects repeated pagination links', async () => {
