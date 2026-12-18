@@ -37,6 +37,16 @@ export class GitHubRequestError extends DiffdevilError {
       phase, severity: 'error', message, ...(status === undefined ? {} : { details: { status } }) });
   }
 }
+/**
+ * GitHub (and Enterprise, under its `/api/v3` prefix) answers `<prefix>/repos/<owner>/<repo>/<tail>`
+ * pagination with the same collection under `<prefix>/repositories/<id>/<tail>`. Recognise only that
+ * rewrite of the selected path. The caller then keeps the selected path and takes just the query, so
+ * the numeric id is never requested and a provider link cannot select another repository.
+ */
+function isNumericRepositoryForm(firstPath: string, nextPath: string): boolean {
+  const named = /^(.*?)\/repos\/[^/]+\/[^/]+(\/.*)$/u.exec(firstPath), numeric = /^(.*?)\/repositories\/\d+(\/.*)$/u.exec(nextPath);
+  return named !== null && numeric !== null && named[1] === numeric[1] && named[2] === numeric[2];
+}
 /** A narrowly configured HTTP transport. Reads may retry; writes never retry blindly. */
 export class GitHubClient {
   readonly apiUrl: string;
@@ -178,10 +188,11 @@ export class GitHubClient {
       if (target) {
         let url: URL;
         try { url = new URL(target, first); } catch { fail('E_GITHUB_PAGINATION', 'GitHub pagination URL is invalid.', 'source'); }
-        if (url.origin !== first.origin || url.pathname !== first.pathname || url.username || url.password || url.hash) fail('E_GITHUB_PAGINATION', 'GitHub pagination escaped the selected endpoint.', 'source');
+        const numericForm = url.pathname !== first.pathname && isNumericRepositoryForm(first.pathname, url.pathname);
+        if (url.origin !== first.origin || (url.pathname !== first.pathname && !numericForm) || url.username || url.password || url.hash) fail('E_GITHUB_PAGINATION', 'GitHub pagination escaped the selected endpoint.', 'source');
         for (const [key, value] of first.searchParams) if (key !== 'page' && key !== 'per_page' && url.searchParams.get(key) !== value) fail('E_GITHUB_PAGINATION', 'GitHub pagination changed the selected query.', 'source');
         for (const [key] of url.searchParams) if (!first.searchParams.has(key) && key !== 'page' && key !== 'per_page') fail('E_GITHUB_PAGINATION', 'GitHub pagination added an unexpected query.', 'source');
-        next = url;
+        next = numericForm ? new URL(first.pathname + url.search, first) : url;
       }
       if (options.maximumItems !== undefined && items.length >= options.maximumItems) return { items: items.slice(0, options.maximumItems), truncated: Boolean(next) || items.length > options.maximumItems };
     }
