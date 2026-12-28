@@ -56,11 +56,12 @@ export class D1ManageStore {
   }
   async disconnectFree(userId, sessionHash) { await this.browserStatement('DELETE FROM free_connections WHERE user_id=?', [userId], sessionHash).run(); }
 
-  /** Release the exact included connection, including a Free connection awaiting Pro confirmation. */
+  /** Only the connection owner may release it while it awaits Pro confirmation. */
   async disconnectGrantOrganisation({ organisationId, grantUserId, actorId, sessionHash }) {
     const guard = browserWriteGuard(actorId, sessionHash, this.now());
-    const result = await this.statement(`DELETE FROM free_connections WHERE organisation_id=? AND user_id=? AND ${guard.sql}`,
-      organisationId, grantUserId, ...guard.values).run();
+    const result = await this.statement(`DELETE FROM free_connections WHERE organisation_id=? AND user_id=?
+      AND (user_id=? OR (pro_confirmed_organisation_id=organisation_id AND pro_confirmed_since=since)) AND ${guard.sql}`,
+      organisationId, grantUserId, actorId, ...guard.values).run();
     return (result.meta?.changes ?? 0) === 1;
   }
 

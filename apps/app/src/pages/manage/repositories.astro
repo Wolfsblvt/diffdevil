@@ -50,7 +50,7 @@ const historyLine = (repository: any) => (repository.standing?.historyEnabled ? 
       const awaitingGrant = namespace.funding.kind === 'free-awaiting-pro';
       const canConnectGrant = model.personalPro && namespace.kind === 'org' && namespace.accountId !== null
         && (namespace.funding.kind === 'unfunded' || awaitingGrant && namespace.funding.owned);
-      const grantConnected = namespace.funding.kind === 'personal-pro' || awaitingGrant;
+      const canDisconnectGrant = namespace.funding.kind === 'personal-pro' || awaitingGrant && namespace.funding.owned;
       const previous = model.includedConnection;
       const replaces = previous && previous.organisationId !== namespace.accountId;
       const swapOptions = capacity.inSlot.filter((repository: any) => repository.fullName);
@@ -61,7 +61,7 @@ const historyLine = (repository: any) => (repository.standing?.historyEnabled ? 
             {free && namespace.kind === 'org' && namespace.funding.kind === 'unconnected' && (model.freeConnected ? <a class="m-btn sm" href={here({ panel: panel === `connect:${namespace.login}` ? '' : `connect:${namespace.login}` })}>Connect instead of {model.freeConnected.login}…</a> : <ActionForm action="free-connect" fields={{ organisation: namespace.accountId }} label="Connect as your Free organisation" class="sm pri" disabled={namespace.accountId === null} title={namespace.accountId === null ? 'This organisation\'s account is not recorded by the App yet' : undefined} />)}
             {free && namespace.funding.kind === 'free-connected' && <a class="m-btn sm ghost" href={here({ panel: panel === `disconnect:${namespace.login}` ? '' : `disconnect:${namespace.login}` })}>Disconnect…</a>}
             {canConnectGrant && <a class="m-btn sm" href={here({ panel: panel === `grant:${namespace.login}` ? '' : `grant:${namespace.login}` })}>{awaitingGrant ? 'Confirm for Pro…' : 'Connect to Pro grant…'}</a>}
-            {grantConnected && <a class="m-btn sm ghost" href={here({ panel: panel === `grant-release:${namespace.login}` ? '' : `grant-release:${namespace.login}` })}>{awaitingGrant ? 'Disconnect Free connection…' : 'Disconnect Pro grant…'}</a>}
+            {canDisconnectGrant && <a class="m-btn sm ghost" href={here({ panel: panel === `grant-release:${namespace.login}` ? '' : `grant-release:${namespace.login}` })}>{awaitingGrant ? 'Disconnect Free connection…' : 'Disconnect Pro grant…'}</a>}
             {namespace.funding.kind === 'unfunded' && openSlot && <a class="m-btn sm pri" href="/manage/plan">Fund with your open slot</a>}
             {namespace.funding.kind === 'paused' && <a class="m-btn sm pri" href="/manage/account">Reconnect</a>}
             {namespace.plan === 'Business' ? (namespace.administration?.kind === 'owner' || namespace.administration?.role === 'account-admin') && <a class="m-btn sm ghost" href={`/manage/policies?ns=${encodeURIComponent(namespace.login)}`}><Icon name="link" size={14} />Policies</a> : <a class="m-btn sm ghost" href={`/manage/defaults?ns=${encodeURIComponent(namespace.login)}`}><Icon name="file-code" size={14} />Defaults</a>}
@@ -73,7 +73,7 @@ const historyLine = (repository: any) => (repository.standing?.historyEnabled ? 
           <div class="m-acts"><ActionForm action="grant-connect" fields={{ organisation: namespace.accountId, previousOrganisation: previous?.organisationId }}
             label={awaitingGrant ? 'Confirm for Pro' : `Connect ${namespace.login}`} class="pri sm" back={namespacePath(namespace.login)} /><a class="m-btn ghost sm" href={here({ panel: '' })}>Cancel</a></div>
         </div>}
-        {grantConnected && panel === `grant-release:${namespace.login}` && <div class="m-swap inset" data-panel="grant-release">
+        {canDisconnectGrant && panel === `grant-release:${namespace.login}` && <div class="m-swap inset" data-panel="grant-release">
           <b>Disconnect {namespace.login}?</b>
           <p>{awaitingGrant ? 'It loses its Free connection.' : 'It loses the Pro features and capacity supplied by the grant.'} Repositories relying on it may stop running. Their settings and history are kept.</p>
           <div class="m-acts"><ActionForm action="grant-disconnect" fields={{ organisation: namespace.accountId }} label="Disconnect" class="sm dng" back={namespacePath(namespace.login)} /><a class="m-btn ghost sm" href={here({ panel: '' })}>Cancel</a></div>

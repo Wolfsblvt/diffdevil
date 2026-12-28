@@ -109,7 +109,8 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
   }
   const freeConnected = viewerPlan === 'Free' && freeConnection ? namespaces.find(namespace => namespace.accountId === freeConnection.organisationId) ?? null : null;
   const includedConnection = viewer.personalPro && freeConnection ? {
-    ...freeConnection, namespace: viewer.namespaces.find(namespace => namespace.ownsGrantConnection) ?? null
+    ...freeConnection, namespace: viewer.namespaces.find(namespace => namespace.kind === 'org' && namespace.repositories.some(
+      repository => repository.standing?.accountId === freeConnection.organisationId)) ?? null
   } : null;
   const grantConnection = includedConnection?.personalPro ? includedConnection : null;
   // The administrator's saved choice decides an over-the-limit scope they fund; nobody else's choice applies to it.

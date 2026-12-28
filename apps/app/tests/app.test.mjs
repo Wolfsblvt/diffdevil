@@ -216,10 +216,10 @@ test('Personal Pro uses the included organisation only after explicit connection
   const app = compose(undefined, { env: grant });
   const { cookie, opened: session } = await viewerFor(app);
   const scope = 7001;
-  const submit = async (runtime, fields) => {
-    const viewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache });
+  const submit = async (runtime, fields, { opened = session } = {}) => {
+    const viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache });
     const request = new Request(`${ORIGIN}/manage/action`, { method: 'POST', headers: { origin: ORIGIN }, body: new URLSearchParams(fields) });
-    const response = await handleManageAction(request, { runtime, session, viewer });
+    const response = await handleManageAction(request, { runtime, session: opened, viewer });
     return new URL(response.headers.get('location'), ORIGIN).searchParams.get('m');
   };
   const document = '{"version":1,"presets":["size@1"]}';
@@ -232,7 +232,17 @@ test('Personal Pro uses the included organisation only after explicit connection
     const pending = await loadManage({ viewer: pendingViewer, session, runtime: app });
     const pendingOrg = pending.namespaces.find(namespace => namespace.accountId === scope);
     assert.equal(pendingOrg.funding.kind, 'free-awaiting-pro');
+    assert.equal(pendingOrg.funding.owned, true);
     assert.equal(pendingOrg.plan, 'Free');
+    assert.equal(pending.includedConnection.namespace.pendingGrantConfirmation, true);
+    for (const [standing, label] of [['pro', 'Pro'], ['business', 'Business']]) {
+      const commercial = compose(undefined, { env: { ...grant, APP_COMMERCIAL_FIXTURE: JSON.stringify({ ...COMMERCIAL_FREE, others: { [scope]: standing } }) } });
+      const fundedViewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: commercial.store, entitlement: commercial.entitlement, cache: commercial.cache });
+      const funded = await loadManage({ viewer: fundedViewer, session, runtime: commercial });
+      assert.equal(funded.includedConnection.namespace.plan, label);
+      assert.equal(funded.includedConnection.namespace.pendingGrantConfirmation, undefined);
+      assert.equal(funded.namespaces.find(namespace => namespace.accountId === scope).funding.kind, 'other-funder');
+    }
     assert.equal(pendingOrg.capacity.pooled, false);
     assert.deepEqual(pendingOrg.capacity.inSlot.map(repository => repository.repositoryId), [1001]);
     assert.equal((await app.operating.standing(1001)).execution, 'allowed', 'the already operating personal repository cannot consume this Free slot');
@@ -341,12 +351,31 @@ test('Personal Pro uses the included organisation only after explicit connection
       await app.manage.deselect(1003);
       await baseEnv.APP_DB.prepare('DELETE FROM plan_change_choices WHERE user_id IN (?, ?)').bind(USER.id, 456).run();
     }
-    const form = new URLSearchParams({ action: 'grant-disconnect', organisation: scope });
-    const response = await handleManageAction(new Request(`${ORIGIN}/manage/do`, { method: 'POST', headers: { origin: ORIGIN }, body: form }),
-      { runtime: other, viewer: collaborator.viewer, session: collaborator.opened });
-    assert.equal(new URL(response.headers.get('location'), ORIGIN).searchParams.get('m'), 'grant-disconnected');
+    const disconnect = { action: 'grant-disconnect', organisation: scope };
+    assert.equal(await submit(other, disconnect, collaborator), 'grant-disconnected', 'another administrator can release confirmed Pro');
     assert.equal(await app.entitlement.planOfRepository(1001), 'free');
     assert.equal(await app.entitlement.planOfViewer(active.opened.actor), 'pro');
+
+    const connect = { action: 'grant-connect', organisation: scope };
+    assert.equal(await submit(app, connect, active), 'grant-connected');
+    assert.equal(await submit(app, disconnect, active), 'grant-disconnected', 'the connection owner can release confirmed Pro');
+    assert.equal(await submit(app, connect, active), 'grant-connected');
+
+    // The row can revert to Free while a request is checking another administrator's authority.
+    const afterConfirmationChanged = { ...other, auth: { ...other.auth, organisationAuthority: async input => {
+      const authority = await other.auth.organisationAuthority(input);
+      assert.deepEqual({ userId: authority.userId, authority: authority.authority }, { userId: 456, authority: 'present' });
+      assert.equal(await app.manage.connectFree(USER.id, scope), true);
+      return authority;
+    } } };
+    assert.equal(await submit(afterConfirmationChanged, disconnect, collaborator), 'not-funded');
+    const pendingConnection = await app.manage.freeConnection(USER.id);
+    assert.equal(pendingConnection.organisationId, scope);
+    assert.equal(pendingConnection.personalPro, undefined);
+    assert.equal(await submit(other, disconnect, collaborator), 'not-funded', 'another administrator cannot release unconfirmed Free');
+    assert.deepEqual(await app.manage.freeConnection(USER.id), pendingConnection);
+    assert.equal(await submit(app, disconnect, active), 'grant-disconnected', 'the connection owner can release unconfirmed Free');
+    assert.equal(await app.manage.freeConnection(USER.id), null);
   } finally {
     github.state.roles.delete('parser-guild');
     await app.manage.removeNamespaceDefault(USER.id);

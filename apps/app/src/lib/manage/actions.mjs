@@ -481,7 +481,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const organisationId = integer(form.get('organisation')) ?? model.includedConnection?.organisationId;
         if (!organisationId || runtime.entitlement.grantUserId === null) return done('not-funded');
         if (organisationId !== model.includedConnection?.organisationId) {
-          const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && ['personal-pro', 'free-awaiting-pro'].includes(candidate.funding.kind));
+          const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && candidate.funding.kind === 'personal-pro');
           if (!namespace) return done('not-funded');
           const observed = await runtime.auth.organisationAuthority({ session: cookie, organisationId });
           if (observed.userId !== viewer.userId || observed.authority !== 'present') return done('not-github-administrator');
