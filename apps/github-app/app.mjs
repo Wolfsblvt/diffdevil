@@ -64,6 +64,7 @@ function failureDisposition(error) {
   return 'repair';
 }
 function appError(code) { return Object.assign(new Error(code), { code }); }
+function closedPullRequestError() { return Object.assign(appError('E_PULL_REQUEST_CLOSED'), { trustedPullRequestState: 'closed' }); }
 function stable(value, fallback = 'unknown') { return typeof value === 'string' && /^[A-Za-z0-9._-]{1,200}$/u.test(value) ? value : fallback; }
 const commitSha = value => typeof value === 'string' && /^[0-9a-f]{40,64}$/u.test(value);
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
@@ -485,7 +486,7 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
   const client = await atExecutionStage('E_APP_INSTALLATION_CREDENTIAL', 'installation-credential', () => clientFactory(env, envelope.installationId, envelope.repositoryId));
   const target = await atExecutionStage('E_APP_REPOSITORY_TARGET', 'repository-target', () => repositoryTarget(client, envelope));
   const snapshot = await atExecutionStage('E_APP_PULL_SNAPSHOT', 'pull-snapshot', () => readPullSnapshot(client, target));
-  if (snapshot.state !== 'open' && !(envelope.type === 'pull-request' && envelope.action === 'closed')) throw appError('E_PULL_REQUEST_CLOSED');
+  if (snapshot.state !== 'open' && !(envelope.type === 'pull-request' && envelope.action === 'closed')) throw closedPullRequestError();
   let policy;
   try {
     const configuration = await atExecutionStage('E_APP_REPOSITORY_CONFIGURATION', 'repository-configuration', async () => {
@@ -499,7 +500,7 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
   }
   catch (error) {
     // A closed PR gets no diagnostic check either: closing stops every report write.
-    if (snapshot.state !== 'open') throw appError('E_PULL_REQUEST_CLOSED');
+    if (snapshot.state !== 'open') throw closedPullRequestError();
     const diagnosticIdentity = { repositoryId: envelope.repositoryId, pullRequest: envelope.pullRequest, repository: target.repository, base: snapshot.base, head: snapshot.head, policyId: 'diagnostic', appId: Number(env.GITHUB_APP_ID) };
     try { await atExecutionStage('E_CHECK_PUBLICATION', 'check-publication', () => upsertDiagnosticCheck(client, store, diagnosticIdentity, error, renewLease)); }
     catch (checkError) { error.diagnostics = [...(error.diagnostics ?? []), ...(checkError.diagnostics ?? [])]; }
@@ -512,10 +513,10 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
     // A closed PR receives no further report edits; briefs that described it as a neighbour are refreshed instead.
     const refresh = standard && envelope.type === 'pull-request' ? await refreshAfterClose(dependencies, envelope, client, target, author) : undefined;
     // Only an explicitly enabled final summary may follow a merge.
-    if (!standard || !policy.brief.settings.finalSummary) throw Object.assign(appError('E_PULL_REQUEST_CLOSED'), refresh ? { refresh } : {});
+    if (!standard || !policy.brief.settings.finalSummary) throw Object.assign(closedPullRequestError(), refresh ? { refresh } : {});
     const terminal = { repositoryId: envelope.repositoryId, pullRequest: envelope.pullRequest, base: snapshot.base, head: snapshot.head };
     const summary = await atExecutionStage('E_APP_FINAL_SUMMARY', 'final-summary', () => postFinalSummary({ client, target, policy, author, beforeWrite: renewLease, links, identity: terminal }));
-    if (summary.status === 'not-merged') throw Object.assign(appError('E_PULL_REQUEST_CLOSED'), refresh ? { refresh } : {});
+    if (summary.status === 'not-merged') throw Object.assign(closedPullRequestError(), refresh ? { refresh } : {});
     return { status: 'verified', policyId: policy.policy.id, finalSummary: summary.status, effectCount: summary.status === 'created' ? 1 : 0, ...(refresh ? { refresh } : {}) };
   }
   const provisionalIdentity = { repositoryId: envelope.repositoryId, pullRequest: envelope.pullRequest, repository: target.repository, base: snapshot.base, head: snapshot.head, policyId: policy.policy.id };
@@ -571,7 +572,9 @@ async function runPullRequestDelivery(envelope, dependencies) {
     if (disposition === 'retry') { await store.retry(envelope, execution, code); return { settled: false, code }; }
     if (envelope.type !== 'brief-refresh') await collectAfterExecution(envelope, dependencies);
     const state = disposition === 'rejected' ? 'rejected' : 'repair';
-    await store.finish(envelope, execution, state, { status: disposition, code, ...(disposition === 'repair' ? { repair: repairProjection(error) } : {}) });
+    await store.finish(envelope, execution, state, { status: disposition, code,
+      ...(error?.trustedPullRequestState === 'closed' ? { trustedPullRequestState: 'closed' } : {}),
+      ...(disposition === 'repair' ? { repair: repairProjection(error) } : {}) });
     return { settled: true, state };
   }
 }

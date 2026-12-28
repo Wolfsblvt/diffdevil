@@ -100,6 +100,16 @@ test('a fenced execution finishes only after verified work, while incomplete eff
   assert.deepEqual(checkRepair[3].repair.identity, { repositoryId: 17, pullRequest: 42, base: 'base', head: 'head', policyId: 'policy', comparisonId: 'comparison' });
 });
 
+test('a provider-confirmed closed PR state reaches the durable finish boundary', async () => {
+  const run = queueMessage(), store = activeStore(run.calls);
+  await createGitHubAppWorker({ store, async execute() {
+    throw Object.assign(new Error('closed'), { code: 'E_PULL_REQUEST_CLOSED', trustedPullRequestState: 'closed' });
+  } }).queue({ messages: [run.message] }, {});
+  const finish = run.calls.find(call => Array.isArray(call) && call[0] === 'finish');
+  assert.equal(finish[2], 'rejected');
+  assert.equal(finish[3].trustedPullRequestState, 'closed');
+});
+
 test('rate limiting releases a fenced attempt for retry instead of calling it revoked', async () => {
   const run = queueMessage(), store = activeStore(run.calls);
   await createGitHubAppWorker({ store, async execute() { throw Object.assign(new Error('rate'), { code: 'E_GITHUB_RATE_LIMIT' }); } }).queue({ messages: [run.message] }, {});
