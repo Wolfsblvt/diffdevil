@@ -15,7 +15,7 @@ function fixture() {
       organizationAuthority: async () => { state.calls++; if (state.error) throw state.error; return state.answer; }
     },
     store: { repositoryStandings: async () => new Map() },
-    entitlement: { planOfViewer: async () => 'free', planOfRepository: async () => 'free', describe: () => 'fixture', source: 'fixture' }
+    entitlement: { viewerAccess: async () => ({ plan: 'free', subscriptionPlan: 'free', personalPro: false }), repositoryAccess: async () => ({ plan: 'free' }), describe: () => 'fixture', source: 'fixture' }
   };
   return { state, view: () => resolveViewer(input) };
 }

@@ -86,6 +86,8 @@ test('whole-image preparation keeps post-point payloads, privacy choices and ori
     const future = new Date(Date.parse(now) + 86_400_000).toISOString();
     const currentApp = new D1AppStore(f.database, { now: () => now });
     const authorization = new D1AuthorizationStore(f.database, { now: () => now });
+    const manage = new D1ManageStore(f.database, { now: () => now });
+    assert.equal(await manage.connectFree(80, 7001, undefined, { personalPro: true }), true);
     await currentApp.setRepositoryConsent(19, { enabled: false, origin: 'fixture' });
     await currentApp.recordAnalyticalSizes([{ repositoryId: 20, path: 'survivor.ts', observedAt: now,
       revision: 'c'.repeat(40), size: 31, expiresAt: future }]);
@@ -109,11 +111,13 @@ test('whole-image preparation keeps post-point payloads, privacy choices and ori
     }
     await assert.rejects(recover({ checkpoint: async () => { throw Error('unwritable'); } }), /unwritable/u);
     assert.equal((await f.database.prepare('SELECT restored_at FROM commercial_links WHERE link_id=?').bind('link-2').first()).restored_at, null);
+    assert.equal((await manage.freeConnection(80)).personalPro, true);
     assert.deepEqual(receipts, []);
 
     const result = await recover();
     assert.equal(result.phase, 'prepared');
     assert.equal(result.heldLinks, 2);
+    assert.deepEqual(await manage.freeConnection(80), { organisationId: 7001, since: now });
     assert.deepEqual(receipts.map(receipt => receipt.phase), ['preparing', 'prepared']);
     const read = sql => f.database.prepare(sql).first();
     assert.ok(await read("SELECT 1 FROM analytical_file_sizes WHERE path='survivor.ts' AND size=31"));

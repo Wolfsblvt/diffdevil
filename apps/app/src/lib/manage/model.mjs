@@ -35,6 +35,8 @@ async function accountOf(runtime, repositories) {
 }
 
 function fundingOf({ namespace, accountId, standing, status, viewerPlan, freeConnection, elsewhere }) {
+  if (namespace.pendingGrantConfirmation) return { kind: 'free-awaiting-pro', owned: namespace.ownsGrantConnection };
+  if (namespace.grantAuthority) return { kind: 'personal-pro', authority: namespace.grantAuthority, owned: namespace.ownsGrantConnection };
   const own = accountId === null || !status?.linked ? undefined : (status.capacity ?? []).find(slot => slot.binding?.organisationId === accountId);
   if (standing === 'pro' || standing === 'business') {
     return own ? { kind: 'own-slot', slot: own.slot, funding: own.funding, authority: own.binding.authority, checkedAt: own.binding.authorityCheckedAt, pendingEndOn: own.pendingEndOn ?? null } : { kind: 'other-funder' };
@@ -44,7 +46,15 @@ function fundingOf({ namespace, accountId, standing, status, viewerPlan, freeCon
   if (elsewhere) return { kind: 'free-connected-elsewhere', since: elsewhere.since };
   return viewerPlan === 'Free' ? { kind: 'unconnected' } : { kind: 'unfunded' };
 }
-const PLAN_OF_FUNDING = { 'own-slot': null, 'other-funder': null, paused: null, unknown: 'Unknown', 'free-connected': 'Free', 'free-connected-elsewhere': 'Free', unconnected: 'Unconnected', unfunded: 'Unfunded' };
+const PLAN_OF_FUNDING = { 'own-slot': null, 'other-funder': null, 'personal-pro': null, paused: null, unknown: 'Unknown', 'free-awaiting-pro': 'Free', 'free-connected': 'Free', 'free-connected-elsewhere': 'Free', unconnected: 'Unconnected', unfunded: 'Unfunded' };
+
+// Keep occupancy and the worker's choices without disclosing any repository outside the viewer's GitHub reach.
+function visibleCapacity(capacity, repositories) {
+  const visible = new Map(repositories.map(repository => [repository.repositoryId, repository]));
+  const project = entries => entries.map(entry => visible.get(entry.repositoryId) ?? { name: 'Repository outside your GitHub view', private: entry.private });
+  return { ...capacity, inSlot: project(capacity.inSlot), waiting: project(capacity.waiting), running: project(capacity.running),
+    publicHistory: { ...capacity.publicHistory, repositories: project(capacity.publicHistory.repositories) } };
+}
 
 /**
  * Load the console's model for the signed-in viewer. `fresh` bypasses the status cache (every Manage page), the badge
@@ -64,7 +74,7 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
     manage.planChoice(userId)
   ]);
   const status = commercial?.status ?? null;
-  const viewerPlan = viewer.planStanding === 'unknown' ? 'Unknown' : viewer.plan;
+  const viewerPlan = viewer.plan;
   const admin = viewer.namespaces.filter(namespace => namespace.yours && (namespace.kind === 'user' || namespace.role === 'admin'));
   const namespaces = [];
   for (const namespace of admin) {
@@ -73,7 +83,9 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
     const funding = namespace.kind === 'user' ? { kind: 'personal' } : fundingOf({ namespace, accountId, standing: namespace.planStanding, status, viewerPlan, freeConnection, elsewhere: elsewhere && elsewhere.userId !== userId ? elsewhere : null });
     const plan = namespace.kind === 'user' ? viewerPlan : (PLAN_OF_FUNDING[funding.kind] ?? (funding.kind === 'paused' ? viewerPlan : namespace.plan));
     const installationState = namespace.repositories.map(repository => repository.standing?.installationState).find(Boolean) ?? 'unknown';
-    namespaces.push({ login: namespace.login, kind: namespace.kind, accountId, plan, planStanding: namespace.planStanding, funding, administration: { kind: 'owner', role: null }, installation: { state: installationState }, repositories: namespace.repositories.map(repository => ({ ...repository })), capacity: null });
+    namespaces.push({ login: namespace.login, kind: namespace.kind, accountId, plan,
+      planStanding: namespace.planStanding, funding, administration: { kind: 'owner', role: null },
+      installation: { state: installationState }, repositories: namespace.repositories.map(repository => ({ ...repository })), capacity: null });
   }
   // Delegated administration (Business): namespaces whose GitHub administrators named this person. The delegation
   // acts only where GitHub gives them write and only while the namespace is on Business; elsewhere it is named, not
@@ -96,6 +108,11 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
     for (const repository of namespace.repositories) if (repository.standing && repository.standing.visibility !== (repository.private ? 'private' : 'public')) await manage.recordVisibility(repository.repositoryId, repository.private).catch(() => undefined);
   }
   const freeConnected = viewerPlan === 'Free' && freeConnection ? namespaces.find(namespace => namespace.accountId === freeConnection.organisationId) ?? null : null;
+  const includedConnection = viewer.personalPro && freeConnection ? {
+    ...freeConnection, namespace: viewer.namespaces.find(namespace => namespace.kind === 'org' && namespace.repositories.some(
+      repository => repository.standing?.accountId === freeConnection.organisationId)) ?? null
+  } : null;
+  const grantConnection = includedConnection?.personalPro ? includedConnection : null;
   // The administrator's saved choice decides an over-the-limit scope they fund; nobody else's choice applies to it.
   const keep = planChoice?.keep ?? null;
   // Capacity: Free pools the personal account and its connected organisation; every other scope stands alone.
@@ -106,7 +123,12 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
     for (const namespace of pool) namespace.capacity = capacity;
   }
   for (const namespace of namespaces) {
-    if (!namespace.capacity) namespace.capacity = capacityOf({ plan: namespace.plan, kind: namespace.kind, pooled: false, repositories: namespace.repositories }, { allowances: runtime.allowances, keep: ['own-slot', 'paused'].includes(namespace.funding.kind) ? keep : null });
+    const allowances = namespace.funding.kind === 'personal-pro' ? runtime.grantAllowances : runtime.allowances;
+    if (namespace.funding.kind === 'free-awaiting-pro' || namespace.funding.kind === 'personal-pro' && namespace.funding.authority === 'present') {
+      const capacity = await runtime.operating.grantOrganisationCapacity(namespace.accountId, namespace.funding.kind === 'free-awaiting-pro');
+      namespace.capacity = visibleCapacity(capacity, namespace.repositories);
+    }
+    if (!namespace.capacity) namespace.capacity = capacityOf({ plan: namespace.plan, kind: namespace.kind, pooled: false, repositories: namespace.repositories }, { allowances, keep: ['own-slot', 'paused'].includes(namespace.funding.kind) ? keep : null });
     for (const repository of namespace.repositories) {
       repository.state = describeRepository(repository, namespace, namespace.capacity, { freeConnectedLogin: freeConnected?.login ?? null });
       // A delegate manages diffdevil on a repository only while GitHub gives them write there; the repository's own
@@ -128,7 +150,8 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
     const setup = namespace.accountId === null ? null : await Promise.resolve().then(() => manage.automaticSetup?.(namespace.accountId)).catch(() => null);
     namespace.automaticSetup = setup ? { ...setup, held: (await Promise.resolve().then(() => manage.setupHeld?.(namespace.accountId, setup.savedAt)).catch(() => null)) ?? { count: 0, latestAt: null, reason: null } } : null;
   }
-  const model = { userId, login: viewer.login, jobs, viewerPlan, hosted: runtime.commercial !== undefined, commercialSource: runtime.commercialSource, commercial, serviceConnection, freeConnection, freeConnected, departure, planChoice,
+  const model = { userId, login: viewer.login, jobs, viewerPlan, personalPro: viewer.personalPro === true, includedConnection, grantConnection,
+    grantPrivateLimit: runtime.grantAllowances?.proOrganisation.private, hosted: runtime.commercial !== undefined, commercialSource: runtime.commercialSource, commercial, serviceConnection, freeConnection, freeConnected, departure, planChoice,
     namespaces, readers, businessScopes, coordinates: viewerPlan === 'Business' || businessScopes.length > 0, allowances: runtime.allowances, worksOrigin: runtime.config.worksOrigin, firstRun: viewerPlan === 'Free' && !status?.linked && !anySelected, attention: [] };
   model.attention = attentionItems(model);
   return model;

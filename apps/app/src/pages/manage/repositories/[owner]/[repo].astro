@@ -82,7 +82,8 @@ const retentionText = `${runtime.config.retentionDays} days while history is on`
 const latestJobs = await runtime.jobs.latest(found.repositoryId).catch(() => ({}));
 const jobViews = (['import', 'recalculate'] as const).map(kind => ({ kind, job: (latestJobs as any)[kind] ?? null, view: describeJob((latestJobs as any)[kind] ?? null) })).filter(entry => entry.view);
 const openKinds = new Set(jobViews.filter(entry => entry.view!.open).map(entry => entry.kind));
-const importScopeText = runtime.commercial ? (namespace?.plan === 'Free' ? `up to ${model.allowances.free.importPullRequests ?? 'all'} recent closed pull requests` : 'all recoverable closed pull requests, recent first') : 'all recoverable closed pull requests, recent first';
+const importLimit = namespace?.plan === 'Free' ? model.allowances.free.importPullRequests : null;
+const importScopeText = importLimit === null ? 'all recoverable closed pull requests, recent first' : `up to ${importLimit} recent closed pull requests`;
 ---
 <ManagePage model={model} tab="repositories" title={found.name} crumbs={[{ label: found.owner, href: namespacePath(found.owner) }]} sub={undefined} documentTitle={found.name}>
   <Fragment slot="sub"><StatePill tone={state.tone} icon={state.icon} label={state.label} /><span class="a-dot">·</span>{found.private ? 'private' : 'public'}<span class="a-dot">·</span>{namespace?.plan === 'Pro' || namespace?.plan === 'Business' ? <PlanChip plan={namespace.plan} /> : (namespace?.plan ?? 'Free')}</Fragment>

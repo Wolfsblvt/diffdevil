@@ -31,23 +31,47 @@ export class D1ManageStore {
   async deselect(repositoryId, sessionHash) { await this.browserStatement('DELETE FROM repository_selections WHERE repository_id=?', [repositoryId], sessionHash).run(); }
   async selection(repositoryId) { return this.statement('SELECT selected_at, actor_id FROM repository_selections WHERE repository_id=?', repositoryId).first(); }
 
-  /** A Free account connects one organisation to its pooled allowance; an organisation is connected on one account at a time. */
+  /** The included connection supplies pooled Free capacity or explicit Personal Pro coverage. */
   async freeConnection(userId) {
-    const row = await this.statement('SELECT organisation_id, since FROM free_connections WHERE user_id=?', userId).first();
-    return row ? { organisationId: row.organisation_id, since: row.since } : null;
+    const row = await this.statement('SELECT organisation_id, since, pro_confirmed_organisation_id, pro_confirmed_since FROM free_connections WHERE user_id=?', userId).first();
+    return row ? { organisationId: row.organisation_id, since: row.since, ...proConfirmation(row) } : null;
   }
   async freeConnectionOf(organisationId) {
-    const row = await this.statement('SELECT user_id, since FROM free_connections WHERE organisation_id=?', organisationId).first();
-    return row ? { userId: row.user_id, since: row.since } : null;
+    const row = await this.statement('SELECT user_id, organisation_id, since, pro_confirmed_organisation_id, pro_confirmed_since FROM free_connections WHERE organisation_id=?', organisationId).first();
+    return row ? { userId: row.user_id, since: row.since, ...proConfirmation(row) } : null;
   }
-  async connectFree(userId, organisationId, sessionHash) {
-    const taken = await this.freeConnectionOf(organisationId);
-    if (taken && taken.userId !== userId) return false;
-    const guard = browserWriteGuard(userId, sessionHash, this.now());
-    await this.statement(`INSERT INTO free_connections (user_id, organisation_id, since) SELECT ?, ?, ? WHERE ${guard.sql} ON CONFLICT(user_id) DO UPDATE SET organisation_id=excluded.organisation_id, since=excluded.since`, userId, organisationId, this.now(), ...guard.values).run();
-    return true;
+  async connectFree(userId, organisationId, sessionHash, { personalPro = false, previousOrganisationId = null } = {}) {
+    const at = this.now();
+    const guard = browserWriteGuard(userId, sessionHash, at);
+    const previous = personalPro ? 'AND (SELECT organisation_id FROM free_connections WHERE user_id=?) IS ?' : '';
+    const result = await this.statement(`INSERT INTO free_connections (user_id, organisation_id, since, pro_confirmed_organisation_id, pro_confirmed_since)
+      SELECT ?, ?, ?, ?, ? WHERE ${guard.sql} AND NOT EXISTS
+        (SELECT 1 FROM free_connections WHERE organisation_id=? AND user_id<>?)
+      ${previous}
+      ON CONFLICT(user_id) DO UPDATE SET organisation_id=excluded.organisation_id, since=excluded.since,
+        pro_confirmed_organisation_id=excluded.pro_confirmed_organisation_id, pro_confirmed_since=excluded.pro_confirmed_since`,
+    userId, organisationId, at, personalPro ? organisationId : null, personalPro ? at : null, ...guard.values, organisationId, userId,
+    ...(personalPro ? [userId, previousOrganisationId] : [])).run();
+    return (result.meta?.changes ?? 0) === 1;
   }
   async disconnectFree(userId, sessionHash) { await this.browserStatement('DELETE FROM free_connections WHERE user_id=?', [userId], sessionHash).run(); }
+
+  /** Only the connection owner may release it while it awaits Pro confirmation. */
+  async disconnectGrantOrganisation({ organisationId, grantUserId, actorId, sessionHash }) {
+    const guard = browserWriteGuard(actorId, sessionHash, this.now());
+    const result = await this.statement(`DELETE FROM free_connections WHERE organisation_id=? AND user_id=?
+      AND (user_id=? OR (pro_confirmed_organisation_id=organisation_id AND pro_confirmed_since=since)) AND ${guard.sql}`,
+      organisationId, grantUserId, actorId, ...guard.values).run();
+    return (result.meta?.changes ?? 0) === 1;
+  }
+
+  /** A recovered connection keeps its Free standing and needs current consent to use Pro again. */
+  async holdRestoredProConnections() {
+    const columns = (await this.database.prepare('PRAGMA table_info(free_connections)').all()).results;
+    if (columns.some(column => column.name === 'pro_confirmed_organisation_id')) {
+      await this.statement('UPDATE free_connections SET pro_confirmed_organisation_id=NULL, pro_confirmed_since=NULL WHERE pro_confirmed_organisation_id IS NOT NULL').run();
+    }
+  }
 
   /** What the person was doing when they left for Works, kept for two hours so the return can say what it is waiting for. */
   async recordDeparture(userId, { purpose, fromPath = null, snapshot = null, sessionHash }) {
@@ -315,6 +339,10 @@ export class D1ManageStore {
     if (job?.busy) return { busy: true, reason: 'a history job is in progress' };
     return { busy: false, reason: null };
   }
+}
+
+function proConfirmation(row) {
+  return row.pro_confirmed_organisation_id === row.organisation_id && row.pro_confirmed_since === row.since ? { personalPro: true } : {};
 }
 
 function policyRow(row) { return { policyId: row.policy_id, accountId: row.account_id, name: row.name, revision: row.revision, configuration: parse(row.configuration_json) ?? {}, enginePolicyId: row.engine_policy_id ?? null, createdAt: row.created_at, savedAt: row.saved_at, actorId: row.actor_id ?? null }; }

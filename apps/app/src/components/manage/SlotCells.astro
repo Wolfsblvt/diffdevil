@@ -14,7 +14,7 @@ const label = capacity.kind === 'slots' ? `${capacity.inSlot.length} of ${capaci
   {capacity.kind === 'none' && <span class="m-capnote">{capacity.plan === 'Unfunded' ? 'No plan: no slot funds it' : capacity.plan === 'Unknown' ? 'Plan not established' : 'Not connected to a plan'}</span>}
   {capacity.kind === 'unlimited' && <span class="m-unl"><Icon name="lock" size={13} />No private limit<span>{capacity.running.filter((repository: any) => repository.private).length} private running</span></span>}
   {capacity.kind === 'slots' && <span class="m-cells" role="img" aria-label={label}>
-    {cells.map(repository => repository
+    {cells.map(repository => repository && !repository.fullName ? <span class="m-cell"><b>{repository.name}</b></span> : repository
       ? <a class:list={['m-cell', { pend: ['pending', 'reconsent'].includes(repository.state?.kind), bad: ['held', 'stopped'].includes(repository.state?.kind) }]} href={repositoryPath(repository)} title={`${repository.fullName} · ${repository.state?.label ?? ''}`}>
           <b>{repository.name}</b>{size === 'lg' && <span>{capacity.pooled && namespace?.login !== repository.owner ? `${repository.owner}${repository.state?.kind === 'active' ? '' : ` · ${(repository.state?.label ?? '').toLowerCase()}`}` : repository.state?.kind === 'active' ? (repository.standing?.historyEnabled ? 'running · history' : 'running') : (repository.state?.label ?? '').toLowerCase()}</span>}
         </a>

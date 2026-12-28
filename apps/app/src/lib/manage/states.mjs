@@ -86,6 +86,10 @@ export function describeRepository(repository, namespace, capacity, { freeConnec
   if (!standing) return { kind: 'unrecorded', label: 'Not recorded', tone: 'off', icon: 'circle-dashed', why: 'GitHub grants this repository, but the App has not recorded it yet. Its next delivery records it.', holdsSlot: false };
   if (removedOf(standing)) return { kind: 'removed', label: 'Removed from installation', tone: 'off', icon: 'x', why: `GitHub no longer gives diffdevil access. History is kept until ${standing.retainedUntil ? fmtDay(standing.retainedUntil) : 'the offboarding period ends'}, then removed.`, holdsSlot: false };
   if (suspendedOf(standing, namespace)) return { kind: 'stopped', label: 'Stopped', tone: 'err', icon: 'circle-alert', why: `The GitHub App installation on ${namespace.login} is suspended. Nothing runs; retained history is kept.`, holdsSlot: holdsSlot(repository) };
+  if (namespace.funding?.kind === 'personal-pro' && namespace.funding.authority === 'absent') return {
+    kind: 'stopped', label: 'Pro connection paused', tone: 'warn', icon: 'pause',
+    why: 'GitHub says the connected account no longer administers this organisation. Operation is paused and history is kept.', holdsSlot: holdsSlot(repository), historyHeld: true
+  };
   if (namespace.plan === 'Unfunded') return { kind: 'unfunded', label: 'No plan', tone: 'off', icon: 'circle-dashed', why: `${namespace.login} has no slot. Fund it with one, or another administrator can connect it as the one organisation on their Free account.`, holdsSlot: false };
   if (namespace.plan === 'Unconnected') return { kind: 'unconnected', label: 'Not connected', tone: 'off', icon: 'clock', why: freeConnectedLogin ? `Free connects one organisation, and yours is ${freeConnectedLogin}.` : 'Free connects one organisation. Connect this one to run its repositories on your allowance.', holdsSlot: false };
   if (namespace.plan === 'Unknown') return { kind: 'unknown', label: 'Plan not established', tone: 'off', icon: 'circle-dashed', why: 'The plan funding this namespace could not be established right now; nothing is changed until it is.', holdsSlot: holdsSlot(repository) };
@@ -129,7 +133,7 @@ function fmtDay(iso) { return new Date(iso).toLocaleDateString('en-GB', { day: '
 export function attentionItems(model) {
   const items = [];
   const commercial = model.commercial?.status;
-  const tier = model.viewerPlan;
+  const tier = commercial?.commercial?.tier ? { free: 'Free', pro: 'Pro', business: 'Business' }[commercial.commercial.tier] : model.viewerPlan;
   if (commercial?.linked && commercial.commercial?.grace?.renewal === 'payment-due') items.push({ tone: 'err', title: `Your ${tier} renewal is overdue`, detail: `Pay at Wolfsblvt Works to keep ${tier}. The subscription ends if payment isn't confirmed.`, go: 'Plan & funding', href: '/manage/plan' });
   for (const namespace of model.namespaces) {
     if (namespace.installation.state === 'suspended') items.push({ tone: 'err', title: `GitHub App installation suspended on ${namespace.login}`, detail: 'Nothing runs there. Retained history is kept. Resolve it in GitHub.', go: 'Repositories', href: namespacePath(namespace.login) });

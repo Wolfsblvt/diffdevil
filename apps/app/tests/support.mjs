@@ -45,20 +45,21 @@ export async function fixture({ seed = seedStore } = {}) {
 export async function disposeFixture() { if (shared) await (await shared).runtime.dispose(); }
 
 export async function signIn(app) {
-  const started = await authStart(new Request(`${ORIGIN}/auth/start`), app);
+  const { origin } = app.config;
+  const started = await authStart(new Request(`${origin}/auth/start`), app);
   assert.equal(started.status, 303);
   const destination = new URL(started.headers.get('location'));
   assert.equal(destination.origin, 'https://github.com');
   const state = destination.searchParams.get('state');
   const oauthCookie = started.headers.get('set-cookie').match(/^__Host-diffdevil-oauth=([^;]+)/u)[1];
-  const callback = await authCallback(new Request(`${ORIGIN}/auth/callback?state=${state}&code=${CODE}`, { headers: { cookie: `${OAUTH_COOKIE}=${oauthCookie}` } }), app);
+  const callback = await authCallback(new Request(`${origin}/auth/callback?state=${state}&code=${CODE}`, { headers: { cookie: `${OAUTH_COOKIE}=${oauthCookie}` } }), app);
   assert.equal(callback.status, 200);
   assert.equal(callback.headers.get('referrer-policy'), 'same-origin', 'the continuation document keeps the document policy so its same-origin form post carries its Origin');
   assert.equal(callback.headers.get('cache-control'), 'private, no-store');
   const html = await callback.text();
   const artifact = /name="artifact" value="([^"]+)"/u.exec(html)[1];
   const form = new URLSearchParams({ artifact, return: 'app' });
-  const session = await authSession(new Request(`${ORIGIN}/auth/session`, { method: 'POST', body: form, headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' } }), app);
+  const session = await authSession(new Request(`${origin}/auth/session`, { method: 'POST', body: form, headers: { origin, 'content-type': 'application/x-www-form-urlencoded' } }), app);
   assert.equal(session.status, 303);
   assert.equal(session.headers.get('location'), '/');
   const cookie = session.headers.get('set-cookie').match(/^__Host-diffdevil-session=([^;]+)/u)[1];
@@ -67,7 +68,7 @@ export async function signIn(app) {
 
 export async function viewerFor(app) {
   const { cookie } = await signIn(app);
-  const opened = await openSession(new Request(`${ORIGIN}/`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }), app);
+  const opened = await openSession(new Request(`${app.config.origin}/`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }), app);
   const viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: app.store, entitlement: app.entitlement, cache: app.cache });
   return { cookie, opened, viewer };
 }

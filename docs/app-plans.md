@@ -50,6 +50,8 @@ An add-on inherits its parent plan's features, cadence and renewal date. It is n
 
 A Pro organisation otherwise receives the same Pro experience as personal repositories. Free's organisation does not create another set of Free slots. Each additional Pro organisation has its own three-private-repository allowance.
 
+An operator-issued Pro grant carries the implemented base Pro plan, including one explicitly connected organisation under current GitHub administration. It supplies access and capacity at no charge. It has no purchased add-on, invoice or renewal. An active Works-funded Pro or Business subscription continues to supply its genuine plan.
+
 A public repository outside Free's history allowance can remain labelling-only. Installed repositories do not become active or consume all allowances automatically. [Repository selection](app-management.md#select-repositories-explicitly) makes the chosen state and its consequences visible.
 
 ## Live work and background history

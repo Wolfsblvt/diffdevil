@@ -25,7 +25,7 @@ const limited = allowances => allowances.free.private !== null || allowances.fre
 const allow = reason => ({ ...ALLOWED, reason });
 const hold = (reason, history = 'held') => ({ execution: 'held', history, reason });
 
-export function createOperating({ database, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, now }) {
+export function createOperating({ database, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, grantAllowances, now }) {
   const statement = (sql, ...values) => database.prepare(sql).bind(...values);
   const accountKind = async accountId => (await statement('SELECT account_kind FROM installations WHERE account_id=? AND account_kind IS NOT NULL LIMIT 1', accountId).first())?.account_kind ?? null;
   /** A Free organisation pending its connection: the organisation a reduced Free account chose to keep. */
@@ -48,6 +48,18 @@ export function createOperating({ database, store, appStore, manage, entitlement
   };
   const freeOrganisationOf = async userId => (await manage.freeConnection(userId))?.organisationId ?? null;
 
+  async function scopeCapacity(scope, scopeAllowances, repositories) {
+    const choice = scope.owner ? await manage.planChoice(scope.owner) : null;
+    return capacityOf({ plan: PLAN_LABEL[scope.plan], kind: scope.kind, pooled: scope.pooled, repositories },
+      { allowances: scopeAllowances, keep: choice?.keep ?? null });
+  }
+
+  /** One grant organisation has its own population and uses its connection owner's choice. */
+  async function grantOrganisationCapacity(accountId, pendingConfirmation, repositories) {
+    return scopeCapacity({ plan: pendingConfirmation ? 'free' : 'pro', kind: 'org', owner: entitlement.grantUserId },
+      pendingConfirmation ? allowances : grantAllowances, repositories ?? await repositoriesOf([accountId]));
+  }
+
   /** The allowance scope of one account: `{ plan, kind, accounts, owner }`, or `{ unknown }` / `{ noPlan }`. */
   async function scopeOf(accountId, plan) {
     const funding = commercial?.fundingScope ? await commercial.fundingScope({ accountId }) : { kind: 'none' };
@@ -69,20 +81,25 @@ export function createOperating({ database, store, appStore, manage, entitlement
 
   /** Whether one repository may execute and collect history under its scope's allowance right now. */
   async function standing(repositoryId) {
-    if (!limited(allowances)) return allow('not-limited');
+    if (!limited(allowances) && !grantAllowances) return allow('not-limited');
     const accountId = await namespaceOf({ repositoryId });
     if (!Number.isSafeInteger(accountId) || accountId <= 0) return allow('account-unestablished');
-    const plan = await entitlement.planOfRepository(repositoryId, null);
+    const access = await entitlement.repositoryAccess(repositoryId);
+    const { plan, grantScope } = access;
+    if (grantScope === 'org' && access.authority === 'absent') return hold('no-plan');
+    if (grantScope === 'org' && access.authority === 'unknown') return allow('plan-unestablished');
+    const scopeAllowances = grantScope && !access.pendingGrantConfirmation ? grantAllowances : allowances;
+    if (!limited(scopeAllowances)) return allow('not-limited');
     if (!(plan in RANK)) return allow('plan-unestablished');
-    const scope = await scopeOf(accountId, plan);
+    const scope = grantScope ? { plan, kind: grantScope, accounts: [accountId], owner: access.grantOwner } : await scopeOf(accountId, plan);
     if (scope.unknown) return allow(scope.unknown);
     if (scope.noPlan) return hold('no-plan');
     const repositories = await repositoriesOf([...new Set(scope.accounts)]);
     const subject = repositories.find(repository => repository.repositoryId === repositoryId);
     if (!subject || !subject.visibilityKnown) return allow('visibility-unestablished');
     if (subject.standing.historyPauseReason) return hold(subject.standing.historyPauseReason === 'capacity' ? 'not-chosen' : 'repository-stopped');
-    const choice = scope.owner ? await manage.planChoice(scope.owner) : null;
-    const capacity = capacityOf({ plan: PLAN_LABEL[plan], kind: scope.kind, pooled: scope.pooled === true, repositories }, { allowances, keep: choice?.keep ?? null });
+    const capacity = grantScope === 'org' ? await grantOrganisationCapacity(accountId, access.pendingGrantConfirmation, repositories)
+      : await scopeCapacity(scope, scopeAllowances, repositories);
     if (subject.private && capacity.waiting.some(repository => repository.repositoryId === repositoryId)) return hold(capacity.chosen ? 'not-chosen' : 'over-allowance-unchosen');
     if (!subject.private && capacity.publicHistory.over) return { execution: 'allowed', history: 'held', reason: 'public-history-over' };
     return allow('within-allowance');
@@ -92,11 +109,13 @@ export function createOperating({ database, store, appStore, manage, entitlement
   async function applyDueChoice(userId) {
     const choice = await manage.planChoice(userId);
     if (!choice || choice.appliedAt || !(choice.from in RANK)) return null;
-    const plan = await entitlement.planOfViewer({ userId });
+    const access = await entitlement.viewerAccess({ userId });
+    const plan = access.plan;
     if (!(plan in RANK) || RANK[plan] >= RANK[choice.from]) return null;
     const outcome = { plan, kept: [], stopped: [], released: [], connected: null, at: now() };
     const keep = new Set(choice.keep ?? []);
     if (plan === 'free' && Number.isSafeInteger(choice.organisation)) outcome.connected = await manage.connectFree(userId, choice.organisation) ? choice.organisation : null;
+    const included = access.personalPro ? await manage.freeConnection(userId) : null;
     const accounts = [...new Set([userId, ...(choice.accounts ?? [])])];
     const inFreePool = account => account === userId || account === outcome.connected;
     const stop = async repository => {
@@ -110,6 +129,7 @@ export function createOperating({ database, store, appStore, manage, entitlement
       const standingNow = repository.standing;
       if (!(standingNow.selected || standingNow.executionActive || standingNow.historyEnabled)) continue;
       const account = standingNow.accountId;
+      if (account === included?.organisationId) continue;
       if (plan === 'free' && !inFreePool(account)) { if (standingNow.executionActive || standingNow.historyEnabled) await stop(repository); continue; }
       if (!repository.private || limit === null || (plan !== 'free' && account === userId)) continue;
       const key = plan === 'free' ? 'pool' : account;
@@ -138,5 +158,5 @@ export function createOperating({ database, store, appStore, manage, entitlement
     return { applied };
   }
 
-  return { standing, applyDueChoice, maintain, limited: limited(allowances) };
+  return { standing, grantOrganisationCapacity, applyDueChoice, maintain, limited: limited(allowances) };
 }
