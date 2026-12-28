@@ -215,7 +215,7 @@ export function namespaceSelection(viewer, namespace) {
 
 /** Personal ownership shares the viewer's plan; organisation administration never supplies funding. */
 export function namespacePlan(viewer, namespace) {
-  return namespace?.kind === 'user' && namespace.login === viewer.login ? viewer.plan : namespace?.plan ?? 'Unknown';
+  return namespace?.kind === 'user' && namespace.login === viewer.login && !viewer.personalPro ? viewer.plan : namespace?.plan ?? 'Unknown';
 }
 
 export { PLAN_RANK };

@@ -513,7 +513,8 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const current = await admission(repository.repositoryId);
         const model = await fresh();
         const namespace = model.namespaces.find(candidate => candidate.login === repository.owner);
-        if (!namespace || namespace.plan !== 'Pro' || namespace.accountId === null) return done('not-pro-default');
+        if (!namespace || namespace.defaultPlan !== 'Pro' || namespace.accountId === null) return done('not-pro-default');
+        if (namespace.plan !== 'Pro' && await runtime.entitlement.planOfRepository(repository.repositoryId, session.actor) !== 'pro') return done('not-pro-default');
         const namespaceDefault = await runtime.manage.namespaceDefault(namespace.accountId);
         if (!namespaceDefault) return done('no-default');
         if (namespaceDefault.revision !== Number(form.get('defaultRevision'))) return done('default-unchanged');
@@ -540,7 +541,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const model = await fresh();
         const namespace = model.namespaces.find(candidate => candidate.accountId === accountId);
         if (!namespace) return done('invalid');
-        if (!['Pro', 'Business'].includes(namespace.plan)) return done('not-pro');
+        if (!['Pro', 'Business'].includes(namespace.defaultPlan)) return done('not-pro');
         if (action === 'default-remove') { await runtime.manage.removeNamespaceDefault(accountId, sessionHash); return done('default-removed'); }
         const { readNamespaceDefault } = await import('./defaults.mjs');
         let parsed;

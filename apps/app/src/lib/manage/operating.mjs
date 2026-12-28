@@ -32,7 +32,7 @@ export function createOperating({ database, store, appStore, manage, entitlement
   const chosenFreeConnection = async organisationId => {
     const row = await statement("SELECT user_id FROM plan_change_choices WHERE json_extract(choice_json, '$.organisation')=? LIMIT 1", organisationId).first();
     if (!row) return null;
-    return (await entitlement.planOfViewer({ userId: row.user_id })) === 'free' ? row.user_id : null;
+    return (await entitlement.subscriptionPlanOfViewer({ userId: row.user_id })) === 'free' ? row.user_id : null;
   };
   const repositoriesOf = async accountIds => {
     if (!accountIds.length) return [];
@@ -92,7 +92,7 @@ export function createOperating({ database, store, appStore, manage, entitlement
   async function applyDueChoice(userId) {
     const choice = await manage.planChoice(userId);
     if (!choice || choice.appliedAt || !(choice.from in RANK)) return null;
-    const plan = await entitlement.planOfViewer({ userId });
+    const plan = await entitlement.subscriptionPlanOfViewer({ userId });
     if (!(plan in RANK) || RANK[plan] >= RANK[choice.from]) return null;
     const outcome = { plan, kept: [], stopped: [], released: [], connected: null, at: now() };
     const keep = new Set(choice.keep ?? []);

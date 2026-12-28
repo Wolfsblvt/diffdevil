@@ -53,6 +53,7 @@ if (participation?.nextCharge) for (const row of presented.rows) if (row.term ==
 <ManagePage model={model} tab="plan">
   <div class="m-stack">
     <ReturnStrip model={model} outcome={outcome} />
+    {model.personalPro && <Banner tone="info" icon="info" title="Personal Pro is active" text="diffdevil grants you Pro features for personal use. Your subscription, organisation funding and repository allowances follow the plan shown below." />}
     {unavailableNote && <Banner tone="warn" icon="alert-triangle" title="Works could not be read right now" text="The plan shown is the last one diffdevil applied; nothing is changed by a failed read." />}
     {!linked
       ? <>

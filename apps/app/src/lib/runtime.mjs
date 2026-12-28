@@ -115,7 +115,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   const authorizationRef = { analyticalQuery: (...args) => auth.analyticalQuery(...args), authenticate: (...args) => auth.authenticate(...args), read: (...args) => auth.read(...args), organisationAuthority: (...args) => auth.organisationAuthority(...args),
     observeOrganisationAuthority: (...args) => auth.observeOrganisationAuthority(...args), revokeAuthorization: (...args) => auth.revokeAuthorization(...args), reconnectService: (...args) => auth.reconnectService(...args) };
   let commercial, commercialSource = 'none';
-  // Invalid or absent commercial configuration leaves entitlement at Free and the commercial routes unavailable; it never blocks pages.
+  // Invalid or absent commercial configuration leaves subscription funding at Free and the commercial routes unavailable.
   // Wirt returns the customer to the one admitted manage-plan destination (D078); a deployment may still name another continuation.
   try { commercial = commercialFromEnv(env, { store: commercialStore, authorization: authorizationRef, protector, allowedOrigins, linkContinuationUrl: env.WIRT_LINK_CONTINUATION_URL ?? `${origin}/manage/plan`, fetch, now: clock }); if (commercial) commercialSource = 'commercial'; }
   catch { commercial = undefined; }
@@ -124,7 +124,8 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     try { commercial = createCommercialFixture(readCommercialFixture(env.APP_COMMERCIAL_FIXTURE), { authorization: authorizationRef, namespaceOf, allowedOrigins, origin, now: clock }); commercialSource = 'fixture'; }
     catch { commercial = undefined; }
   }
-  entitlement = createEntitlement({ commercial, namespaceOf, fixture: env.APP_ENTITLEMENT_FIXTURE, loopback });
+  entitlement = createEntitlement({ commercial, namespaceOf, repositoryIdentity: id => authStore.repositoryIdentity(id),
+    personalProUserId: env.APP_PERSONAL_PRO_GITHUB_USER_ID, fixture: env.APP_ENTITLEMENT_FIXTURE, loopback });
   // Allowances follow the hosted offer when a subscription source exists, and are operator configuration otherwise.
   const allowances = readAllowances(env.APP_PLAN_ALLOWANCES, { hosted: commercial !== undefined });
   const manage = new D1ManageStore(env.APP_DB, { now: clock });

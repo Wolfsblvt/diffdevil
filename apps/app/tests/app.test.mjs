@@ -17,7 +17,9 @@ import { createAppRuntime } from '../src/lib/runtime.mjs';
 import { authSession, authLogout, briefPreview, openSession, cookieValue, SESSION_COOKIE } from '../src/lib/routes.mjs';
 import { scopeRepositories, loadTitles, resolveViewer } from '../src/lib/viewer.mjs';
 import { loadView, entitlementFor, namespacePlan } from '../src/lib/view.mjs';
-import { COMMERCIAL_PRO, COMMERCIAL_FREE } from '../qa/manage.mjs';
+import { loadManage } from '../src/lib/manage/model.mjs';
+import { handleManageAction } from '../src/lib/manage/actions.mjs';
+import { COMMERCIAL_PRO, COMMERCIAL_FREE, COMMERCIAL_BUSINESS } from '../qa/manage.mjs';
 import { describeScope } from '../src/lib/scope.mjs';
 import { composePremium } from '../src/premium/registry.mjs';
 import { openAnalyticalShell } from '../src/lib/analytical-request.mjs';
@@ -132,6 +134,111 @@ test('organisation plans follow actual funding independently of the reader tier 
     const across = entitlementFor(viewer, describeScope('all'), viewer.repositories);
     assert.equal(across.premium, viewerPlan !== 'Free', 'All repositories follows the viewer and includes only known funded repositories');
     assert.equal(across.premiumRepositories.some(repository => repository.owner === 'parser-guild'), viewerPlan !== 'Free' && ['Pro', 'Business'].includes(organisationPlan), name);
+  }
+});
+
+test('Personal Pro reaches the signed-in user and their verified personal analytics, and removal reaches an existing session', async () => {
+  const { env, github, clock } = await fixture();
+  const origin = 'https://app.fixture.invalid';
+  const grant = { APP_PERSONAL_PRO_GITHUB_USER_ID: '123' };
+  const personalRepository = 1004, organisationRepository = 1001, otherPersonalRepository = 1007;
+  const premiumReads = [];
+  const premium = composePremium({ service: () => ({ files: async ({ premiumIds }) => {
+    premiumReads.push(premiumIds);
+    return { files: [], sizeObservation: [] };
+  } }) });
+  const compose = (extra, provider = github) => createAppRuntime(
+    { ...env, APP_ORIGIN: origin, ...extra }, { fetch: provider.fetch, now: () => clock.value, premium }
+  );
+  const granted = compose(grant);
+  const { cookie, viewer } = await viewerFor(granted);
+  assert.equal(viewer.plan, 'Pro');
+  assert.equal(viewer.personalPro, true);
+  assert.equal(viewer.subscriptionPlanStanding, 'free');
+  assert.equal(namespacePlan(viewer, viewer.namespaces.find(namespace => namespace.login === USER.login)), 'Pro');
+
+  const query = { version: 1, surface: 'files', repositoryIds: [personalRepository, organisationRepository, otherPersonalRepository],
+    from: '2026-01-01T00:00:00.000Z', to: NOW };
+  const request = (app, sessionCookie, scope) => {
+    const worker = createGitHubAppWorker({ authorization: app.auth });
+    const headers = { origin, 'content-type': 'application/json', ...(sessionCookie ? { cookie: `${SESSION_COOKIE}=${sessionCookie}` } : {}) };
+    return worker.fetch(new Request(`${origin}/api/analytics`, { method: 'POST', headers, body: JSON.stringify({ ...query, scope }) }), env);
+  };
+  const read = async (app, sessionCookie, scope) => {
+    const response = await request(app, sessionCookie, scope);
+    assert.equal(response.status, 200);
+    return (await response.json()).entitlements;
+  };
+  const all = { kind: 'all' };
+  const ownScope = { kind: 'namespace', namespaceId: USER.id };
+  const personal = { kind: 'repository', repositoryId: personalRepository };
+  const organisation = { kind: 'repository', repositoryId: organisationRepository };
+  const aggregate = await read(granted, cookie, all);
+  assert.equal(aggregate.aggregatePlan, 'pro');
+  assert.deepEqual(aggregate.repositories.map(({ repositoryId, plan }) => [repositoryId, plan]), [
+    [personalRepository, 'pro'], [organisationRepository, 'free'], [otherPersonalRepository, 'free']
+  ]);
+  assert.equal((await read(granted, cookie, ownScope)).aggregatePlan, 'pro');
+  assert.equal((await read(granted, cookie, personal)).aggregatePlan, 'pro');
+  assert.equal((await read(granted, cookie, organisation)).aggregatePlan, 'free');
+  assert.deepEqual(premiumReads, [[personalRepository], [personalRepository], [personalRepository]]);
+  assert.equal(await granted.entitlement.planOfRepository(personalRepository, null), 'free');
+  assert.equal(await granted.entitlement.planOfRepository(9999, { userId: USER.id }), 'free');
+
+  const anotherGitHubUser = createFakeGitHub({ user: { ...USER, id: 456, login: 'kai-sample' }, token: 'another-fixture-user-token' });
+  const another = compose(grant, anotherGitHubUser);
+  const { cookie: anotherCookie } = await signIn(another);
+  const otherAccess = await read(another, anotherCookie, all);
+  assert.equal(otherAccess.aggregatePlan, 'free');
+  assert.deepEqual(otherAccess.premium.repositoryIds, []);
+  assert.equal((await request(granted, undefined, all)).status, 401);
+
+  github.state.inaccessibleRepositoryIds.add(personalRepository);
+  try {
+    const inaccessible = await read(granted, cookie, all);
+    assert.deepEqual(inaccessible.premium.repositoryIds, []);
+    assert.ok(!inaccessible.repositories.some(entry => entry.repositoryId === personalRepository));
+  } finally { github.state.inaccessibleRepositoryIds.delete(personalRepository); }
+  for (const setting of [{}, { APP_PERSONAL_PRO_GITHUB_USER_ID: USER.login }, { APP_PERSONAL_PRO_GITHUB_USER_ID: '0123' }]) {
+    const revoked = await read(compose(setting), cookie, all);
+    assert.equal(revoked.aggregatePlan, 'free');
+    assert.deepEqual(revoked.premium.repositoryIds, []);
+  }
+});
+
+test('Personal Pro preserves Free connections and commercial plans while permitting the personal default', async () => {
+  const { app: compose } = await fixture();
+  const grant = { APP_PERSONAL_PRO_GITHUB_USER_ID: '123' };
+  const app = compose(undefined, { env: grant });
+  const { viewer, opened: session } = await viewerFor(app);
+  const scope = 7001;
+  const submit = async (runtime, fields) => {
+    const request = new Request(`${ORIGIN}/manage/action`, { method: 'POST', headers: { origin: ORIGIN }, body: new URLSearchParams(fields) });
+    const response = await handleManageAction(request, { runtime, session, viewer });
+    return new URL(response.headers.get('location'), ORIGIN).searchParams.get('m');
+  };
+  const document = '{"version":1,"presets":["size@1"]}';
+  try {
+    assert.equal(await app.manage.connectFree(USER.id, scope), true);
+    const model = await loadManage({ viewer, session, runtime: app });
+    assert.equal(model.viewerPlan, 'Free');
+    assert.equal(model.personalPro, true);
+    assert.equal(model.freeConnected.accountId, scope);
+    assert.equal(model.freeConnected.capacity.pooled, true);
+    assert.equal(await submit(app, { action: 'default-save', namespace: USER.id, document }), 'default-saved');
+    assert.equal(await submit(app, { action: 'default-save', namespace: scope, document }), 'not-pro');
+    assert.equal(await submit(app, { action: 'default-apply', repository: 'ada-sample/dotfiles', defaultRevision: '0' }), 'default-unchanged');
+    assert.equal(await submit(app, { action: 'default-apply', repository: 'parser-guild/parser-lab', defaultRevision: '0' }), 'not-pro-default');
+  } finally {
+    await app.manage.removeNamespaceDefault(USER.id);
+    await app.manage.disconnectFree(USER.id);
+  }
+
+  for (const [fixture, expected] of [[COMMERCIAL_FREE, 'pro'], [COMMERCIAL_PRO, 'pro'], [COMMERCIAL_BUSINESS, 'business']]) {
+    const commercial = compose(undefined, { env: { ...grant, APP_COMMERCIAL_FIXTURE: JSON.stringify(fixture) } });
+    assert.equal(await commercial.entitlement.planOfViewer(session.actor), expected);
+    const ordinary = compose(undefined, { env: { APP_COMMERCIAL_FIXTURE: JSON.stringify(fixture) } });
+    assert.equal(await commercial.entitlement.planOfRepository(1001, session.actor), await ordinary.entitlement.planOfRepository(1001, session.actor));
   }
 });
 

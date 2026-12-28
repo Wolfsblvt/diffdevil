@@ -84,7 +84,7 @@ export async function resolveViewer({ reads, actor, store, entitlement, cache, e
     return [owner, observation];
   })));
   // A namespace's plan is read through one of its repositories; the viewer's own plan through their account.
-  const viewerPlan = await entitlement.planOfViewer({ userId });
+  const access = await entitlement.viewerAccess({ userId });
   const namespaces = await Promise.all(owners.map(async owner => {
     const { role, membership, authorityIssue } = roles.get(owner);
     const kind = role === 'self' || role === 'other' ? 'user' : 'org';
@@ -93,7 +93,9 @@ export async function resolveViewer({ reads, actor, store, entitlement, cache, e
     return { login: owner, kind, yours: role === 'self' || role === 'admin', role, ...(membership !== undefined ? { membership } : {}), ...(authorityIssue ? { authorityIssue } : {}), plan: planLabel(plan), planStanding: plan, repositories: members };
   }));
   namespaces.sort((a, b) => Number(b.yours) - Number(a.yours) || (a.login === profile.login ? -1 : b.login === profile.login ? 1 : a.login.localeCompare(b.login)));
-  return { userId, login: profile.login, avatarUrl: profile.avatarUrl, plan: planLabel(viewerPlan), planStanding: viewerPlan, namespaces, repositories, entitlementSource: entitlement.source, entitlementNote: entitlement.describe() };
+  return { userId, login: profile.login, avatarUrl: profile.avatarUrl, plan: planLabel(access.plan), planStanding: access.plan,
+    subscriptionPlanStanding: access.subscriptionPlan, personalPro: access.personalPro, namespaces, repositories,
+    entitlementSource: entitlement.source, entitlementNote: entitlement.describe(access) };
 }
 
 /** The repositories a scope selector names, inside the viewer's authorised set. An unknown selector is empty, not everything. */
