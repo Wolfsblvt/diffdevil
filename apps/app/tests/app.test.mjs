@@ -228,10 +228,19 @@ test('Personal Pro uses the included organisation only after explicit connection
     assert.equal(await app.entitlement.planOfRepository(1001), 'free', 'a pre-existing Free connection needs a Pro confirmation');
     assert.equal((await app.auth.serviceConnection({ session: cookie })).body.serviceConnection, 'not-retained');
     assert.deepEqual(await app.importScope(1001), { limit: 100 });
+    const pendingViewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: app.store, entitlement: app.entitlement, cache: app.cache });
+    const pending = await loadManage({ viewer: pendingViewer, session, runtime: app });
+    const pendingOrg = pending.namespaces.find(namespace => namespace.accountId === scope);
+    assert.equal(pendingOrg.funding.kind, 'free-awaiting-pro');
+    assert.equal(pendingOrg.plan, 'Free');
+    assert.equal(pendingOrg.capacity.pooled, false);
+    assert.deepEqual(pendingOrg.capacity.inSlot.map(repository => repository.repositoryId), [1001]);
+    assert.equal((await app.operating.standing(1001)).execution, 'allowed', 'the already operating personal repository cannot consume this Free slot');
     assert.equal(await submit(app, { action: 'default-save', namespace: USER.id, document }), 'default-saved');
     assert.equal(await submit(app, { action: 'default-save', namespace: scope, document }), 'not-pro');
     assert.equal(await submit(app, { action: 'grant-connect', organisation: 7002 }), 'not-funded');
-    assert.equal(await submit(app, { action: 'grant-connect', organisation: scope }), 'grant-connected');
+    assert.equal(await submit(app, { action: 'grant-connect', organisation: scope }), 'stale');
+    assert.equal(await submit(app, { action: 'grant-connect', organisation: scope, previousOrganisation: scope }), 'grant-connected');
     assert.equal(await app.entitlement.planOfRepository(1001), 'pro');
     assert.equal(await app.entitlement.planOfRepository(1006), 'free');
     const viewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: app.store, entitlement: app.entitlement, cache: app.cache });
@@ -283,9 +292,21 @@ test('Personal Pro uses the included organisation only after explicit connection
     await app.auth.reconnectService({ session: returned.cookie, origin: ORIGIN, method: 'POST' });
     assert.equal(await app.entitlement.planOfRepository(1001), 'pro');
     await app.manage.revokeUserSessions(USER.id);
-    assert.ok(await new D1AuthorizationStore(app.appStore.database).authorization(USER.id));
-    await normal.maintainAuthorization();
-    assert.equal(await new D1AuthorizationStore(app.appStore.database).authorization(USER.id), null, 'with the grant removed, dormant retention ends');
+    const storedAuthorization = new D1AuthorizationStore(baseEnv.APP_DB, { now: () => clock.value });
+    assert.ok(await storedAuthorization.authorization(USER.id));
+    const unrelated = 8888;
+    await storedAuthorization.saveAuthorizationWithArtifact(unrelated, 'fixture-unrelated', '2027-01-01T00:00:00.000Z',
+      'unrelated-artifact', 'app', '2027-01-01T00:00:00.000Z');
+    await storedAuthorization.exchangeArtifact('unrelated-artifact', 'app', 'unrelated-session', '2026-10-08T00:00:00.000Z');
+    const scheduled = [];
+    await createManagedAppWorker({ ...baseEnv, ...allowances }, { fetch: github.fetch, now: () => clock.value }).scheduled(
+      null, baseEnv, { waitUntil(task) { scheduled.push(task); } });
+    await Promise.all(scheduled);
+    assert.equal(await storedAuthorization.authorization(USER.id), null, 'with the grant removed, dormant retention ends');
+    assert.ok(await storedAuthorization.authorization(unrelated), 'scheduled cleanup preserves unrelated authorization timing');
+    assert.ok(await storedAuthorization.session('unrelated-session'), 'scheduled cleanup leaves expired browser state to its existing lifecycle');
+    await storedAuthorization.revokeSession('unrelated-session');
+    assert.equal(await storedAuthorization.authorization(unrelated), null, 'ordinary sign-out still releases the unrelated authorization');
     const active = await viewerFor(app);
     const otherToken = 'fixture-other-administrator';
     const otherGitHub = createFakeGitHub({ user: { ...USER, id: 456, login: 'kai-sample' }, token: otherToken });
@@ -297,6 +318,29 @@ test('Personal Pro uses the included organisation only after explicit connection
       return github.fetch(input, init);
     } });
     const collaborator = await viewerFor(other);
+    await app.manage.select(1003, USER.id);
+    const constrained = createAppRuntime({ ...baseEnv, ...grant, APP_PLAN_ALLOWANCES: '{"proOrganisation":{"private":1}}' },
+      { fetch: github.fetch, now: () => clock.value });
+    await app.manage.savePlanChoice(USER.id, { from: 'pro', target: 'free', organisation: scope, keep: [1003], accounts: [scope] });
+    await app.manage.savePlanChoice(456, { from: 'pro', target: 'free', keep: [1001], accounts: [] });
+    await app.manage.markPlanChoiceApplied(456, { plan: 'free' });
+    try {
+      otherGitHub.state.inaccessibleRepositoryIds.add(1003);
+      other.cache.clear();
+      const reader = await resolveViewer({ reads: collaborator.opened.reads, actor: collaborator.opened.actor, store: other.store, entitlement: other.entitlement, cache: other.cache });
+      const reviewed = await loadManage({ viewer: reader, session: collaborator.opened,
+        runtime: { ...other, operating: constrained.operating } });
+      const connected = reviewed.namespaces.find(namespace => namespace.accountId === scope);
+      assert.equal(connected.capacity.of, 1);
+      assert.equal(connected.capacity.chosen, true);
+      assert.deepEqual(connected.capacity.inSlot, [{ name: 'Repository outside your GitHub view', private: true }]);
+      assert.deepEqual(connected.capacity.waiting.map(repository => repository.repositoryId), [1001]);
+      assert.equal((await constrained.operating.standing(1003)).execution, 'allowed');
+      assert.equal((await constrained.operating.standing(1001)).reason, 'not-chosen');
+    } finally {
+      await app.manage.deselect(1003);
+      await baseEnv.APP_DB.prepare('DELETE FROM plan_change_choices WHERE user_id IN (?, ?)').bind(USER.id, 456).run();
+    }
     const form = new URLSearchParams({ action: 'grant-disconnect', organisation: scope });
     const response = await handleManageAction(new Request(`${ORIGIN}/manage/do`, { method: 'POST', headers: { origin: ORIGIN }, body: form }),
       { runtime: other, viewer: collaborator.viewer, session: collaborator.opened });
@@ -307,6 +351,49 @@ test('Personal Pro uses the included organisation only after explicit connection
     github.state.roles.delete('parser-guild');
     await app.manage.removeNamespaceDefault(USER.id);
     await app.manage.removeNamespaceDefault(scope);
+    await app.manage.disconnectFree(USER.id);
+  }
+});
+
+test('Personal Pro confirmation cannot follow a legacy connection change or an older restored image', async () => {
+  const { app: compose, env, github } = await fixture();
+  const app = compose(undefined, { env: { APP_PERSONAL_PRO_GITHUB_USER_ID: '123' } });
+  const { opened } = await viewerFor(app);
+  const { session } = opened;
+  const submit = async fields => {
+    app.cache.clear();
+    const viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: app.store, entitlement: app.entitlement, cache: app.cache });
+    const response = await handleManageAction(new Request(`${ORIGIN}/manage/do`, { method: 'POST', headers: { origin: ORIGIN },
+      body: new URLSearchParams(fields) }), { runtime: app, viewer, session: opened });
+    return new URL(response.headers.get('location'), ORIGIN).searchParams.get('m');
+  };
+  const select = (organisation, previousOrganisation) => submit({ action: 'grant-connect', organisation, previousOrganisation });
+  const legacyConnect = (organisation, since) => env.APP_DB.prepare(`INSERT INTO free_connections (user_id, organisation_id, since) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET organisation_id=excluded.organisation_id, since=excluded.since`).bind(USER.id, organisation, since).run();
+  try {
+    await app.manage.connectFree(USER.id, 7001);
+    github.state.roles.set('northwind-tools', 'admin');
+    assert.equal(await select(7002, 0), 'stale', 'replacement requires acknowledging the actual old Free connection');
+    assert.equal((await app.manage.freeConnection(USER.id)).organisationId, 7001);
+    assert.equal(await select(7002, 7001), 'grant-connected');
+    assert.equal(await app.entitlement.planOfRepository(1006), 'pro');
+    assert.equal(await select(7001, 7002), 'grant-connected');
+    assert.equal((await app.auth.serviceConnection({ session })).body.serviceConnection, 'retained');
+    await legacyConnect(7002, '2026-10-10T00:00:00.000Z');
+    assert.equal(await app.entitlement.planOfRepository(1006), 'free');
+    assert.equal((await app.auth.serviceConnection({ session })).body.serviceConnection, 'not-retained');
+    await legacyConnect(7001, '2026-10-11T00:00:00.000Z');
+    assert.equal(await app.entitlement.planOfRepository(1001), 'free');
+    assert.equal(await select(7001, 7001), 'grant-connected');
+    assert.equal(await app.entitlement.planOfRepository(1001), 'pro');
+    await app.manage.holdRestoredProConnections();
+    assert.equal((await app.manage.freeConnection(USER.id)).organisationId, 7001);
+    assert.equal(await app.entitlement.planOfRepository(1001), 'free');
+    assert.equal((await app.auth.serviceConnection({ session })).body.serviceConnection, 'not-retained');
+    assert.equal(await submit({ action: 'grant-disconnect', organisation: 7001 }), 'grant-disconnected');
+    assert.equal(await app.manage.freeConnection(USER.id), null);
+  } finally {
+    github.state.roles.delete('northwind-tools');
     await app.manage.disconnectFree(USER.id);
   }
 });

@@ -95,7 +95,8 @@ export const MESSAGES = Object.freeze({
   'default-removed': { tone: 'ok', text: 'Default removed. Repositories keep their own policy over the preset.' },
   'not-pro': { tone: 'err', text: 'A reusable default comes with Pro.' },
   'grant-connected': { tone: 'ok', text: 'This organisation is connected to your Pro grant. Choose which repositories to run.' },
-  'grant-disconnected': { tone: 'ok', text: 'Your Pro grant no longer covers that organisation. Its settings and history are kept.' },
+  'grant-disconnected': { tone: 'ok', text: 'The organisation is disconnected. Its settings and history are kept.' },
+  'grant-disconnected-cleanup-unconfirmed': { tone: 'warn', text: 'The organisation is disconnected. Cleanup of dormant GitHub authorization could not be confirmed.' },
   'not-github-administrator': { tone: 'err', text: 'Only a current GitHub administrator of this namespace can do this. Funding a plan or being named here doesn\'t make someone one.' },
   'not-business': { tone: 'err', text: 'Linked policies, automatic setup and delegated administration come with Business.' },
   'not-coordinator': { tone: 'err', text: 'Only the namespace\'s administrator or an Account administrator they named can do this.' },
@@ -463,26 +464,36 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const organisationId = integer(form.get('organisation'));
         const model = await fresh();
         const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && candidate.kind === 'org');
-        if (!model.personalPro || namespace?.funding.kind !== 'unfunded') return done('not-funded');
+        if (!model.personalPro || !(namespace?.funding.kind === 'unfunded' || namespace?.funding.kind === 'free-awaiting-pro' && namespace.funding.owned)) return done('not-funded');
+        const previousOrganisationId = model.includedConnection?.organisationId ?? null;
+        if ((integer(form.get('previousOrganisation')) ?? null) !== previousOrganisationId) return done('stale');
         if (model.serviceConnection === 'disconnected') return done('reconnect-unconfirmed');
         const observed = await runtime.auth.organisationAuthority({ session: cookie, organisationId });
         if (observed.userId !== viewer.userId || observed.authority !== 'present') return done('not-github-administrator');
         if (!(await runtime.entitlement.viewerAccess(session.actor)).personalPro) return done('not-funded');
-        if (!await runtime.manage.connectFree(viewer.userId, organisationId, sessionHash, { personalPro: true })) return done('free-taken');
+        if (!await runtime.manage.connectFree(viewer.userId, organisationId, sessionHash, { personalPro: true, previousOrganisationId })) {
+          return done((await runtime.manage.freeConnection(viewer.userId))?.organisationId === (previousOrganisationId ?? undefined) ? 'free-taken' : 'stale');
+        }
         return done('grant-connected');
       }
       case 'grant-disconnect': {
         const model = await fresh();
-        const organisationId = integer(form.get('organisation')) ?? model.grantConnection?.organisationId;
+        const organisationId = integer(form.get('organisation')) ?? model.includedConnection?.organisationId;
         if (!organisationId || runtime.entitlement.grantUserId === null) return done('not-funded');
-        if (organisationId !== model.grantConnection?.organisationId) {
-          const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && candidate.funding.kind === 'personal-pro');
+        if (organisationId !== model.includedConnection?.organisationId) {
+          const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && ['personal-pro', 'free-awaiting-pro'].includes(candidate.funding.kind));
           if (!namespace) return done('not-funded');
           const observed = await runtime.auth.organisationAuthority({ session: cookie, organisationId });
           if (observed.userId !== viewer.userId || observed.authority !== 'present') return done('not-github-administrator');
         }
+        const connection = await runtime.manage.freeConnectionOf(organisationId);
         const disconnected = await runtime.manage.disconnectGrantOrganisation({ organisationId, grantUserId: runtime.entitlement.grantUserId, actorId: viewer.userId, sessionHash });
-        return done(disconnected ? 'grant-disconnected' : 'not-funded');
+        if (!disconnected) return done('not-funded');
+        if (connection?.personalPro) {
+          try { await runtime.maintainGrantAuthorization(runtime.entitlement.grantUserId); }
+          catch { return done('grant-disconnected-cleanup-unconfirmed', { result: 'applied', reason: 'Connection released; dormant authorization cleanup unconfirmed' }); }
+        }
+        return done('grant-disconnected');
       }
       case 'free-connect': {
         const organisationId = integer(form.get('organisation'));

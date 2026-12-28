@@ -89,10 +89,11 @@ export async function resolveViewer({ reads, actor, store, entitlement, cache, e
     const { role, membership, authorityIssue } = roles.get(owner);
     const kind = role === 'self' || role === 'other' ? 'user' : 'org';
     const members = repositories.filter(repository => repository.owner === owner);
-    const repositoryAccess = await entitlement.repositoryAccess(members[0].repositoryId);
-    const { plan, grantScope, grantOwner, authority } = repositoryAccess;
+    const recorded = members.find(repository => Number.isSafeInteger(repository.standing?.accountId));
+    const repositoryAccess = await entitlement.repositoryAccess((recorded ?? members[0]).repositoryId);
+    const { plan, grantScope, grantOwner, authority, pendingGrantConfirmation } = repositoryAccess;
     return { login: owner, kind, yours: role === 'self' || role === 'admin', role, ...(membership !== undefined ? { membership } : {}),
-      ...(authorityIssue ? { authorityIssue } : {}), ...(grantScope === 'org' ? { grantAuthority: authority, ownsGrantConnection: grantOwner === userId } : {}),
+      ...(authorityIssue ? { authorityIssue } : {}), ...(grantScope === 'org' ? { grantAuthority: authority, pendingGrantConfirmation, ownsGrantConnection: grantOwner === userId } : {}),
       plan: planLabel(plan), planStanding: plan, repositories: members };
   }));
   namespaces.sort((a, b) => Number(b.yours) - Number(a.yours) || (a.login === profile.login ? -1 : b.login === profile.login ? 1 : a.login.localeCompare(b.login)));

@@ -2,6 +2,7 @@
 import { D1AuthorizationStore } from './authorization-storage.mjs';
 import { D1CommercialStore } from './commercial-storage.mjs';
 import { D1AppStore } from './storage.mjs';
+import { D1ManageStore } from '../app/src/lib/manage/store.mjs';
 
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -42,6 +43,7 @@ export async function prepareCurrentImageRecovery({ database, survivor, target, 
   const now = () => evaluationAt;
   try {
     receipt.heldLinks = await new D1CommercialStore(database, { now }).holdCurrentImageLinks(evaluationAt);
+    await new D1ManageStore(database, { now }).holdRestoredProConnections();
     const app = new D1AppStore(database, { now });
     await app.expireHistory();
     await app.completeDueOffboarding();

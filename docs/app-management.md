@@ -22,7 +22,7 @@ Multiple colleagues cannot stack their Pro subscriptions to expand the same orga
 
 An organisation administrator can manage continuity without seeing the funder's card, unrelated invoices or other organisations. The shared Works billing identity can have business invoice details even when the diffdevil subscriber signs in as a GitHub individual.
 
-An account receiving the Pro grant connects one included organisation from Repositories. diffdevil confirms current GitHub administration at connection and when it uses the organisation's Pro plan. The connection keeps the existing GitHub funding authorization after browser sign-out for those checks. A Free connection must be explicitly confirmed for that purpose. The account can disconnect the organisation or revoke its funding authorization from Account. Plan & funding shows the grant and any genuine Works standing.
+An account receiving the Pro grant connects one included organisation from Repositories. diffdevil confirms current GitHub administration at connection and when it uses the organisation's Pro plan. The connection keeps the existing GitHub funding authorization after browser sign-out for those checks. A Free connection retains its own Free allowance until explicitly confirmed for Pro. Repositories lets the account confirm, replace or disconnect the connection. Account lets the user revoke its funding authorization. Plan & funding shows the grant and any genuine Works standing.
 
 ## Select repositories explicitly
 

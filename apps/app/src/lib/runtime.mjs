@@ -195,7 +195,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     config: { origin, loopback, sessionDays, callbackUrl, siteOrigin: env.SITE_ORIGIN ?? 'https://diffdevil.dev', worksOrigin, retentionDays, allowedOrigins,
       admissionService: admissionServiceIdentity(origin, env.CF_VERSION_METADATA) },
     now: clock, store, appStore, commercialStore, auth, provider, entitlement, policies, analytics, baseAnalytics, locator, commercial, commercialSource, namespaceOf, premium, manage, participation, participations, participationDelivery, participationConfiguration, participationStore, allowances, automaticSetup,
-    operating, jobs, importScope, grantAllowances, maintainAuthorization: () => authStore.maintain(), queue: env.APP_QUEUE, cache
+    operating, jobs, importScope, grantAllowances, maintainGrantAuthorization: releasedUserId => authStore.maintainPersonalPro(releasedUserId), queue: env.APP_QUEUE, cache
   };
 }
 
@@ -204,7 +204,7 @@ export function createManagedAppWorker(env, { premium = COMMUNITY, ...options } 
   let app;
   try { app = createAppRuntime(env, { premium, ...options }); } catch { return createGitHubAppWorker({ briefProvider: premium.brief }); }
   const { participation, participationDelivery } = app;
-  const maintenance = [app.maintainAuthorization, ...(participationDelivery ? [() => participationDelivery.flush()] : [])];
+  const maintenance = [app.maintainGrantAuthorization, ...(participationDelivery ? [() => participationDelivery.flush()] : [])];
   return createGitHubAppWorker({ authorization: app.auth, commercial: app.commercial, briefProvider: premium.brief,
     briefPlan: id => app.entitlement.planOfRepository(id), automaticSetup: app.automaticSetup, operating: app.operating.standing,
     importScope: app.importScope, currentPolicy: repositoryId => app.policies.current({ repositoryId }), maintain: app.operating.maintain,

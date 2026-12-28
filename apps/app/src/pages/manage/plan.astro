@@ -57,7 +57,7 @@ if (participation?.nextCharge) for (const row of presented.rows) if (row.term ==
       <header><h2>Pro grant</h2><span class="d">Your Pro plan includes your personal repositories and one organisation you administer.</span></header>
       <div class="b"><p class="m-lede">diffdevil provides this grant at no charge. It has no invoice or renewal.</p>
         <OrgSlots model={model} actions now={runtime.now()} />
-        {!linked && model.hosted && <ActionForm action="link" label="Explore Business at Works" class="ghost" external back="/manage/plan" />}
+        {!linked && model.hosted && <ActionForm action="link" label="Link Wolfsblvt Works" class="ghost" external back="/manage/plan" />}
       </div>
     </section>}
     {unavailableNote && <Banner tone="warn" icon="alert-triangle" title="Works could not be read right now" text={model.personalPro ? 'Works billing details are unavailable. Your Pro grant stays active.' : 'The plan shown is the last one diffdevil applied; nothing is changed by a failed read.'} />}

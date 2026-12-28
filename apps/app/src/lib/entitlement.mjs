@@ -53,9 +53,10 @@ export function createEntitlement({ commercial, namespaceOf, repositoryIdentity,
     if (identity?.account_kind !== 'organization') return { plan };
     const organisationId = identity.account_id;
     const connection = await organisationConnection(organisationId);
-    if (!connection?.personalPro || connection.userId !== personalProUserId) return { plan };
+    if (connection?.userId !== personalProUserId) return { plan };
     // A genuine subscription supplies its own included slot and any purchased capacity.
     if (premium(await subscriptionPlanOfViewer({ userId: personalProUserId }))) return { plan };
+    if (!connection.personalPro) return plan === 'free' ? { plan, grantScope: 'org', grantOwner: personalProUserId, pendingGrantConfirmation: true } : { plan };
     const observation = await observeOrganisationAuthority({ userId: personalProUserId, organisationId });
     const current = await organisationConnection(organisationId);
     if (!current?.personalPro || current.userId !== personalProUserId || current.since !== connection.since) return { plan };

@@ -9,6 +9,8 @@ const NO_ORGANISATION_FUNDING = `NOT EXISTS (SELECT 1 FROM commercial_bindings b
     AND json_extract(l.projection_json,'$.commercial.tier') IN ('pro','business'))`;
 const SERVICE_DISCONNECTED = `EXISTS (SELECT 1 FROM user_service_connections c
   WHERE c.user_id=user_authorizations.user_id AND c.disconnected_at IS NOT NULL)`;
+const NO_BROWSER_PURPOSE = `NOT EXISTS (SELECT 1 FROM browser_sessions WHERE user_id=user_authorizations.user_id AND revoked_at IS NULL AND expires_at > ?)
+  AND NOT EXISTS (SELECT 1 FROM authorization_artifacts WHERE user_id=user_authorizations.user_id AND consumed_at IS NULL AND expires_at > ?)`;
 
 /** A browser-owned insert must not recreate erased account facts after that browser's session ends. */
 export function browserWriteGuard(userId, sessionHash, at) {
@@ -25,7 +27,8 @@ export class D1AuthorizationStore {
     this.now = now;
     this.funding = personalProUserId === null ? { none: NO_ORGANISATION_FUNDING, values: [] } : {
       none: `(${NO_ORGANISATION_FUNDING} AND NOT EXISTS (SELECT 1 FROM free_connections f
-        WHERE f.user_id=user_authorizations.user_id AND f.user_id=? AND f.personal_pro=1))`,
+        WHERE f.user_id=user_authorizations.user_id AND f.user_id=?
+          AND f.pro_confirmed_organisation_id=f.organisation_id AND f.pro_confirmed_since=f.since))`,
       values: [personalProUserId]
     };
   }
@@ -193,6 +196,16 @@ export class D1AuthorizationStore {
       JOIN installations i ON i.installation_id=r.installation_id WHERE r.repository_id=?`, repositoryId).first();
   }
 
+  /** Scheduled grant maintenance can release dormant authorization without cleaning other accounts' browser state. */
+  async maintainPersonalPro(releasedUserId = null) {
+    const now = this.now();
+    await this.statement(`DELETE FROM user_authorizations WHERE
+      (user_id=? OR EXISTS (SELECT 1 FROM free_connections f
+        WHERE f.user_id=user_authorizations.user_id AND f.pro_confirmed_organisation_id IS NOT NULL))
+      AND (expires_at <= ? OR revoked_at IS NOT NULL OR (${NO_BROWSER_PURPOSE} AND ${this.noServicePurpose}))`,
+    releasedUserId, now, now, now, ...this.funding.values).run();
+  }
+
   async maintain() {
     const now = this.now();
     await this.database.batch([
@@ -200,9 +213,7 @@ export class D1AuthorizationStore {
       this.statement('DELETE FROM authorization_artifacts WHERE expires_at <= ?', now),
       this.statement('DELETE FROM browser_sessions WHERE expires_at <= ?', now),
       this.statement(`DELETE FROM user_authorizations WHERE expires_at <= ? OR revoked_at IS NOT NULL
-        OR (NOT EXISTS (SELECT 1 FROM browser_sessions WHERE user_id=user_authorizations.user_id AND revoked_at IS NULL AND expires_at > ?)
-          AND NOT EXISTS (SELECT 1 FROM authorization_artifacts WHERE user_id=user_authorizations.user_id AND consumed_at IS NULL AND expires_at > ?)
-          AND ${this.noServicePurpose})`, now, now, now, ...this.funding.values)
+        OR (${NO_BROWSER_PURPOSE} AND ${this.noServicePurpose})`, now, now, now, ...this.funding.values)
     ]);
   }
 }

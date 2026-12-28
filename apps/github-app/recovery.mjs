@@ -137,6 +137,7 @@ export async function replayRecoveryObligations({ database, input, point, throug
       await commit();
     }
     await works.holdRestoredLinks(replayAt);
+    if (!selected.currentState) await manage.holdRestoredProConnections();
     for (const event of selected.events) {
       at = event.at;
       switch (event.type) {
