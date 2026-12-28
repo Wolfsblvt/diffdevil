@@ -41,17 +41,18 @@ test('a failed migration fixture releases its local runtime and preserves the fi
 
 test('a trusted closed PR settles only its durable no-effect execution repairs', async () => {
   const clock = { value: '2026-09-17T00:00:00.000Z' };
-  const fixture = await localStore(clock, ['prior-no-effect', 'prior-unknown-effect', 'prior-history', 'open-pr-repair', 'open-event', 'close-event']);
+  const fixture = await localStore(clock, ['prior-no-effect', 'prior-unknown-effect', 'prior-missing-observations', 'prior-history', 'open-pr-repair', 'open-event', 'close-event']);
   try {
     const { database, store } = fixture;
     async function finishRepair(deliveryId, repairKind, observations, pullRequest = 42) {
       const envelope = { installationId: 9, repositoryId: 17, pullRequest, deliveryId };
       const delivery = await store.claimDelivery(envelope);
       const lease = await store.claimExecution(envelope, delivery);
-      await store.finish(envelope, lease, 'repair', { code: 'E_PLAN_STALE', repair: { kind: repairKind, projection: { observations } } });
+      await store.finish(envelope, lease, 'repair', { code: 'E_PLAN_STALE', repair: { kind: repairKind, projection: observations === undefined ? {} : { observations } } });
     }
-    await finishRepair('prior-no-effect', 'execution', []);
+    await finishRepair('prior-no-effect', 'execution', [{ kind: 'label.select', outcome: 'unchanged', request: 'not-needed', readback: 'verified' }]);
     await finishRepair('prior-unknown-effect', 'effect-reconciliation', [{ kind: 'label.add', request: 'accepted', readback: 'unknown' }]);
+    await finishRepair('prior-missing-observations', 'execution', undefined);
     await finishRepair('prior-history', 'history-publication', [], 42);
     await finishRepair('open-pr-repair', 'execution', [], 43);
 
@@ -68,6 +69,7 @@ test('a trusted closed PR settles only its durable no-effect execution repairs',
     const states = Object.fromEntries((await database.prepare('SELECT repair_id, state FROM repairs').all()).results.map(row => [row.repair_id, row.state]));
     assert.equal(states['delivery:prior-no-effect'], 'complete');
     assert.equal(states['delivery:prior-unknown-effect'], 'open');
+    assert.equal(states['delivery:prior-missing-observations'], 'open', 'an absent observation list is not proof that no effect was attempted');
     assert.equal(states['delivery:prior-history'], 'open');
     assert.equal(states['delivery:open-pr-repair'], 'open');
     assert.equal((await database.prepare("SELECT code FROM repairs WHERE repair_id='delivery:prior-no-effect'").first()).code, 'E_PLAN_STALE', 'the original repair reason remains available');

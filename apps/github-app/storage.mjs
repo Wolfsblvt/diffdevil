@@ -22,7 +22,8 @@ function analyticalExpiry(now, retentionDays, restored) {
 function hasNoProviderEffect(projectionJson) {
   try {
     const observations = JSON.parse(projectionJson)?.observations;
-    return Array.isArray(observations) && observations.every(observation => observation?.request === 'not-needed');
+    return Array.isArray(observations) && observations.length > 0
+      && observations.every(observation => observation?.request === 'not-needed' && observation?.readback === 'verified');
   } catch { return false; }
 }
 
