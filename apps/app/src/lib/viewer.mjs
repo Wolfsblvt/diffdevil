@@ -89,8 +89,11 @@ export async function resolveViewer({ reads, actor, store, entitlement, cache, e
     const { role, membership, authorityIssue } = roles.get(owner);
     const kind = role === 'self' || role === 'other' ? 'user' : 'org';
     const members = repositories.filter(repository => repository.owner === owner);
-    const plan = await entitlement.planOfRepository(members[0].repositoryId, { userId });
-    return { login: owner, kind, yours: role === 'self' || role === 'admin', role, ...(membership !== undefined ? { membership } : {}), ...(authorityIssue ? { authorityIssue } : {}), plan: planLabel(plan), planStanding: plan, repositories: members };
+    const repositoryAccess = await entitlement.repositoryAccess(members[0].repositoryId);
+    const { plan, grantScope, grantOwner, authority } = repositoryAccess;
+    return { login: owner, kind, yours: role === 'self' || role === 'admin', role, ...(membership !== undefined ? { membership } : {}),
+      ...(authorityIssue ? { authorityIssue } : {}), ...(grantScope === 'org' ? { grantAuthority: authority, ownsGrantConnection: grantOwner === userId } : {}),
+      plan: planLabel(plan), planStanding: plan, repositories: members };
   }));
   namespaces.sort((a, b) => Number(b.yours) - Number(a.yours) || (a.login === profile.login ? -1 : b.login === profile.login ? 1 : a.login.localeCompare(b.login)));
   return { userId, login: profile.login, avatarUrl: profile.avatarUrl, plan: planLabel(access.plan), planStanding: access.plan,

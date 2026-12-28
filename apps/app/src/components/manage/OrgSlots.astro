@@ -24,7 +24,18 @@ else if (model.viewerPlan === 'Free') personalAllowance = model.allowances.free.
   ? 'No repository limit on this deployment' : 'Pooled Free allowance';
 ---
 <div class="m-orgs">
-  {!status?.linked || model.viewerPlan === 'Free'
+  {model.personalPro
+    ? <>
+        <div class="m-org"><span class="k">Personal · included</span><b><Avatar login={model.login} kind="user" />{model.login} <PlanChip plan="Pro" /></b><span class="d">{personalAllowance}</span></div>
+        <div class="m-org"><span class="k">Organisation · included</span>
+          <b>{model.grantConnection?.namespace?.login ?? (model.grantConnection ? 'Connected organisation' : 'None connected')}</b>
+          <span class="d">{model.grantConnection && model.grantConnection.namespace?.grantAuthority !== 'present'
+            ? 'Pro access needs confirmed GitHub administration.' : model.grantPrivateLimit === null ? 'No private repository limit' : `Up to ${model.grantPrivateLimit} private repositories`}</span>
+          {actions && <span class="m-acts"><a class="m-btn sm" href="/manage/repositories">{model.grantConnection ? 'Manage repositories' : 'Choose an organisation'}</a>
+            {model.grantConnection && !model.grantConnection.namespace?.yours && <ActionForm action="grant-disconnect" fields={{ organisation: model.grantConnection.organisationId }} label="Disconnect" class="sm ghost" />}</span>}
+        </div>
+      </>
+    : !status?.linked || model.viewerPlan === 'Free'
     ? <>
         <div class="m-org"><span class="k">Personal</span><b><Avatar login={model.login} kind="user" />{model.login}</b><span class="d">{personal?.installation?.state === 'suspended' ? <><Icon name="circle-alert" size={12} /> installation suspended</> : personalAllowance}</span></div>
         {model.freeConnected

@@ -31,23 +31,36 @@ export class D1ManageStore {
   async deselect(repositoryId, sessionHash) { await this.browserStatement('DELETE FROM repository_selections WHERE repository_id=?', [repositoryId], sessionHash).run(); }
   async selection(repositoryId) { return this.statement('SELECT selected_at, actor_id FROM repository_selections WHERE repository_id=?', repositoryId).first(); }
 
-  /** A Free account connects one organisation to its pooled allowance; an organisation is connected on one account at a time. */
+  /** The included connection supplies pooled Free capacity or explicit Personal Pro coverage. */
   async freeConnection(userId) {
-    const row = await this.statement('SELECT organisation_id, since FROM free_connections WHERE user_id=?', userId).first();
-    return row ? { organisationId: row.organisation_id, since: row.since } : null;
+    const row = await this.statement('SELECT organisation_id, since, personal_pro FROM free_connections WHERE user_id=?', userId).first();
+    return row ? { organisationId: row.organisation_id, since: row.since, ...(row.personal_pro === 1 ? { personalPro: true } : {}) } : null;
   }
   async freeConnectionOf(organisationId) {
-    const row = await this.statement('SELECT user_id, since FROM free_connections WHERE organisation_id=?', organisationId).first();
-    return row ? { userId: row.user_id, since: row.since } : null;
+    const row = await this.statement('SELECT user_id, since, personal_pro FROM free_connections WHERE organisation_id=?', organisationId).first();
+    return row ? { userId: row.user_id, since: row.since, ...(row.personal_pro === 1 ? { personalPro: true } : {}) } : null;
   }
-  async connectFree(userId, organisationId, sessionHash) {
-    const taken = await this.freeConnectionOf(organisationId);
-    if (taken && taken.userId !== userId) return false;
-    const guard = browserWriteGuard(userId, sessionHash, this.now());
-    await this.statement(`INSERT INTO free_connections (user_id, organisation_id, since) SELECT ?, ?, ? WHERE ${guard.sql} ON CONFLICT(user_id) DO UPDATE SET organisation_id=excluded.organisation_id, since=excluded.since`, userId, organisationId, this.now(), ...guard.values).run();
-    return true;
+  async connectFree(userId, organisationId, sessionHash, { personalPro = false } = {}) {
+    const at = this.now();
+    const guard = browserWriteGuard(userId, sessionHash, at);
+    const result = await this.statement(`INSERT INTO free_connections (user_id, organisation_id, since, personal_pro)
+      SELECT ?, ?, ?, ? WHERE ${guard.sql} AND NOT EXISTS
+        (SELECT 1 FROM free_connections WHERE organisation_id=? AND user_id<>?)
+      ON CONFLICT(user_id) DO UPDATE SET organisation_id=excluded.organisation_id, since=excluded.since,
+      personal_pro=CASE WHEN free_connections.organisation_id=excluded.organisation_id
+        THEN MAX(free_connections.personal_pro, excluded.personal_pro) ELSE excluded.personal_pro END`,
+    userId, organisationId, at, personalPro ? 1 : 0, ...guard.values, organisationId, userId).run();
+    return (result.meta?.changes ?? 0) === 1;
   }
   async disconnectFree(userId, sessionHash) { await this.browserStatement('DELETE FROM free_connections WHERE user_id=?', [userId], sessionHash).run(); }
+
+  /** Release exactly the included Pro connection, including when its organisation releases the funder. */
+  async disconnectGrantOrganisation({ organisationId, grantUserId, actorId, sessionHash }) {
+    const guard = browserWriteGuard(actorId, sessionHash, this.now());
+    const result = await this.statement(`DELETE FROM free_connections WHERE organisation_id=? AND user_id=? AND personal_pro=1 AND ${guard.sql}`,
+      organisationId, grantUserId, ...guard.values).run();
+    return (result.meta?.changes ?? 0) === 1;
+  }
 
   /** What the person was doing when they left for Works, kept for two hours so the return can say what it is waiting for. */
   async recordDeparture(userId, { purpose, fromPath = null, snapshot = null, sessionHash }) {

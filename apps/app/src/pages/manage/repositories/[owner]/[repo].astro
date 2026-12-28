@@ -49,9 +49,7 @@ const policies = namespace?.plan === 'Business' && namespace.accountId !== null 
 const configuration = effectiveConfiguration({ admission, namespace, namespaceDefault, adoption, login: namespace?.login ?? found.owner, link });
 const layerLabel = link ? LINKED_LAYER_LABEL : LAYER_LABEL;
 // Pro adopts the namespace default from here (D057): the differences, a preview of the result, then an explicit apply.
-const canApplyDefault = namespace?.defaultPlan === 'Pro' && (namespace.plan === 'Pro'
-  || await runtime.entitlement.planOfRepository(found.repositoryId, session.actor) === 'pro');
-const comparison = canApplyDefault && namespaceDefault ? defaultComparison({ admission, namespaceDefault }) : null;
+const comparison = namespace?.plan === 'Pro' && namespaceDefault ? defaultComparison({ admission, namespaceDefault }) : null;
 const reviewing = Astro.url.searchParams.get('adopt') === '1' && comparison !== null;
 const [coverage, bounds, currentPolicy] = await Promise.all([runtime.store.analyticalCoverage([found.repositoryId]), runtime.store.observationBounds([found.repositoryId]), runtime.policies.current({ repositoryId: found.repositoryId })]);
 const retained = coverage.counts.get(found.repositoryId) ?? 0;
@@ -84,7 +82,8 @@ const retentionText = `${runtime.config.retentionDays} days while history is on`
 const latestJobs = await runtime.jobs.latest(found.repositoryId).catch(() => ({}));
 const jobViews = (['import', 'recalculate'] as const).map(kind => ({ kind, job: (latestJobs as any)[kind] ?? null, view: describeJob((latestJobs as any)[kind] ?? null) })).filter(entry => entry.view);
 const openKinds = new Set(jobViews.filter(entry => entry.view!.open).map(entry => entry.kind));
-const importScopeText = runtime.commercial ? (namespace?.plan === 'Free' ? `up to ${model.allowances.free.importPullRequests ?? 'all'} recent closed pull requests` : 'all recoverable closed pull requests, recent first') : 'all recoverable closed pull requests, recent first';
+const importLimit = namespace?.plan === 'Free' ? model.allowances.free.importPullRequests : null;
+const importScopeText = importLimit === null ? 'all recoverable closed pull requests, recent first' : `up to ${importLimit} recent closed pull requests`;
 ---
 <ManagePage model={model} tab="repositories" title={found.name} crumbs={[{ label: found.owner, href: namespacePath(found.owner) }]} sub={undefined} documentTitle={found.name}>
   <Fragment slot="sub"><StatePill tone={state.tone} icon={state.icon} label={state.label} /><span class="a-dot">·</span>{found.private ? 'private' : 'public'}<span class="a-dot">·</span>{namespace?.plan === 'Pro' || namespace?.plan === 'Business' ? <PlanChip plan={namespace.plan} /> : (namespace?.plan ?? 'Free')}</Fragment>
@@ -185,7 +184,7 @@ const importScopeText = runtime.commercial ? (namespace?.plan === 'Free' ? `up t
             ? <form class="m-form m-acts" method="post" action="/manage/do" data-link-form><input type="hidden" name="action" value="policy-link" /><input type="hidden" name="repository" value={fullName} /><input type="hidden" name="back" value={repositoryPath(repository)} /><span>Not linked to a policy.</span><select class="m-select" name="policy" aria-label="Policy to link">{policies.map((policy: any) => <option value={policy.policyId}>{policy.name} (revision {policy.revision})</option>)}</select><button class="m-btn sm" type="submit">Link</button></form>
             : <span>Not linked to a policy. {namespace.accountId !== null ? <a href={`/manage/policies?ns=${encodeURIComponent(found.owner)}`}>Policies</a> : ''}</span>)
         : comparison ? <span data-adopt-summary>{adoption ? `Adopted the ${found.owner} default rev ${adoption.revision} on ${fmtDay(adoption.appliedAt)}. ` : ''}{comparison.differences.length === 0 ? `Matches the ${found.owner} default (rev ${comparison.revision}).` : <>Compared with the {found.owner} default (rev {comparison.revision}): {plural(comparison.differences.length, 'difference')} · <a href={`${repositoryPath(repository)}?adopt=1#configuration`}>Review and apply default…</a></>}</span>
-        : canApplyDefault ? <span>No default for {found.owner} yet. <a href={`/manage/defaults?ns=${encodeURIComponent(found.owner)}`}>Set one</a></span> : namespace?.plan === 'Business' ? <span>No linked policy for {found.owner}.</span> : <span>Each repository has its own policy.</span>}<span class="push"></span><a class="m-btn sm ghost" href={`/manage/export?repository=${encodeURIComponent(fullName)}`}><Icon name="download" size={14} />Export effective policy</a><a class="m-btn sm ghost" href={`${runtime.config.siteOrigin}/manual/`}><Icon name="terminal" size={14} />Use in CLI or Actions</a></footer>
+        : premiumPlan && namespace?.plan === 'Pro' ? <span>No default for {found.owner} yet. <a href={`/manage/defaults?ns=${encodeURIComponent(found.owner)}`}>Set one</a></span> : premiumPlan ? <span>No linked policy for {found.owner}.</span> : <span>Each repository has its own policy on Free.</span>}<span class="push"></span><a class="m-btn sm ghost" href={`/manage/export?repository=${encodeURIComponent(fullName)}`}><Icon name="download" size={14} />Export effective policy</a><a class="m-btn sm ghost" href={`${runtime.config.siteOrigin}/manual/`}><Icon name="terminal" size={14} />Use in CLI or Actions</a></footer>
     </section>
 
     {state.kind !== 'removed' && <section class="m-sec" data-leave><header><h2>Stop or leave</h2><span class="d">Different actions with different consequences</span></header><div class="b"><div class="m-eff">

@@ -9,7 +9,6 @@ const NO_ORGANISATION_FUNDING = `NOT EXISTS (SELECT 1 FROM commercial_bindings b
     AND json_extract(l.projection_json,'$.commercial.tier') IN ('pro','business'))`;
 const SERVICE_DISCONNECTED = `EXISTS (SELECT 1 FROM user_service_connections c
   WHERE c.user_id=user_authorizations.user_id AND c.disconnected_at IS NOT NULL)`;
-const NO_SERVICE_PURPOSE = `(${SERVICE_DISCONNECTED} OR ${NO_ORGANISATION_FUNDING})`;
 
 /** A browser-owned insert must not recreate erased account facts after that browser's session ends. */
 export function browserWriteGuard(userId, sessionHash, at) {
@@ -21,12 +20,19 @@ export function browserWriteGuard(userId, sessionHash, at) {
 
 /** D1 adapter for one-time user authorization and opaque browser sessions. */
 export class D1AuthorizationStore {
-  constructor(database, { now = () => new Date().toISOString() } = {}) {
+  constructor(database, { now = () => new Date().toISOString(), personalProUserId = null } = {}) {
     this.database = database;
     this.now = now;
+    this.funding = personalProUserId === null ? { none: NO_ORGANISATION_FUNDING, values: [] } : {
+      none: `(${NO_ORGANISATION_FUNDING} AND NOT EXISTS (SELECT 1 FROM free_connections f
+        WHERE f.user_id=user_authorizations.user_id AND f.user_id=? AND f.personal_pro=1))`,
+      values: [personalProUserId]
+    };
   }
 
   statement(sql, ...values) { return this.database.prepare(sql).bind(...values); }
+
+  get noServicePurpose() { return `(${SERVICE_DISCONNECTED} OR ${this.funding.none})`; }
 
   async createAttempt(hash, browserHash, returnContext, expiresAt) {
     await this.statement('INSERT INTO authorization_attempts (state_hash, browser_hash, return_context, expires_at) VALUES (?, ?, ?, ?)', hash, browserHash, returnContext, expiresAt).run();
@@ -62,8 +68,8 @@ export class D1AuthorizationStore {
 
   async serviceConnection(userId) {
     const row = await this.statement(`SELECT protected_material, revoked_at, expires_at,
-      NOT ${NO_ORGANISATION_FUNDING} AS funded
-      FROM user_authorizations WHERE user_id=?`, userId).first();
+      NOT ${this.funding.none} AS funded
+      FROM user_authorizations WHERE user_id=?`, ...this.funding.values, userId).first();
     const preference = await this.statement('SELECT disconnected_at FROM user_service_connections WHERE user_id=?', userId).first();
     if (preference?.disconnected_at) return 'disconnected';
     if (!row?.funded) return 'not-retained';
@@ -146,8 +152,8 @@ export class D1AuthorizationStore {
       this.statement(`DELETE FROM user_authorizations WHERE user_id=(SELECT user_id FROM browser_sessions WHERE session_hash=?)
         AND NOT EXISTS (SELECT 1 FROM browser_sessions WHERE user_id=user_authorizations.user_id AND revoked_at IS NULL AND expires_at > ?)
         AND NOT EXISTS (SELECT 1 FROM authorization_artifacts WHERE user_id=user_authorizations.user_id AND consumed_at IS NULL AND expires_at > ?)
-        AND ${NO_SERVICE_PURPOSE}`,
-      previousSessionHash, now, now)
+        AND ${this.noServicePurpose}`,
+      previousSessionHash, now, now, ...this.funding.values)
     );
     const results = await this.database.batch(statements);
     return (results[0]?.meta?.changes ?? 0) === 1 && (results[1]?.meta?.changes ?? 0) === 1;
@@ -177,8 +183,8 @@ export class D1AuthorizationStore {
       this.statement(`DELETE FROM user_authorizations WHERE user_id=(SELECT user_id FROM browser_sessions WHERE session_hash=?)
         AND NOT EXISTS (SELECT 1 FROM browser_sessions WHERE user_id=user_authorizations.user_id AND revoked_at IS NULL AND expires_at > ?)
         AND NOT EXISTS (SELECT 1 FROM authorization_artifacts WHERE user_id=user_authorizations.user_id AND consumed_at IS NULL AND expires_at > ?)
-        AND ${NO_SERVICE_PURPOSE}`,
-      hash, now, now)
+        AND ${this.noServicePurpose}`,
+      hash, now, now, ...this.funding.values)
     ]);
   }
 
@@ -196,7 +202,7 @@ export class D1AuthorizationStore {
       this.statement(`DELETE FROM user_authorizations WHERE expires_at <= ? OR revoked_at IS NOT NULL
         OR (NOT EXISTS (SELECT 1 FROM browser_sessions WHERE user_id=user_authorizations.user_id AND revoked_at IS NULL AND expires_at > ?)
           AND NOT EXISTS (SELECT 1 FROM authorization_artifacts WHERE user_id=user_authorizations.user_id AND consumed_at IS NULL AND expires_at > ?)
-          AND ${NO_SERVICE_PURPOSE})`, now, now, now)
+          AND ${this.noServicePurpose})`, now, now, now, ...this.funding.values)
     ]);
   }
 }

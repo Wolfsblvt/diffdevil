@@ -53,10 +53,16 @@ if (participation?.nextCharge) for (const row of presented.rows) if (row.term ==
 <ManagePage model={model} tab="plan">
   <div class="m-stack">
     <ReturnStrip model={model} outcome={outcome} />
-    {model.personalPro && <Banner tone="info" icon="info" title="Personal Pro is active" text="diffdevil grants you Pro features for personal use. Your subscription, organisation funding and repository allowances follow the plan shown below." />}
-    {unavailableNote && <Banner tone="warn" icon="alert-triangle" title="Works could not be read right now" text="The plan shown is the last one diffdevil applied; nothing is changed by a failed read." />}
+    {model.personalPro && <section class="m-sec" data-standing="personal-pro">
+      <header><h2>Pro grant</h2><span class="d">Your Pro plan includes your personal repositories and one organisation you administer.</span></header>
+      <div class="b"><p class="m-lede">diffdevil provides this grant at no charge. It has no invoice or renewal.</p>
+        <OrgSlots model={model} actions now={runtime.now()} />
+        {!linked && model.hosted && <ActionForm action="link" label="Explore Business at Works" class="ghost" external back="/manage/plan" />}
+      </div>
+    </section>}
+    {unavailableNote && <Banner tone="warn" icon="alert-triangle" title="Works could not be read right now" text={model.personalPro ? 'Works billing details are unavailable. Your Pro grant stays active.' : 'The plan shown is the last one diffdevil applied; nothing is changed by a failed read.'} />}
     {!linked
-      ? <>
+      ? !model.personalPro && <>
           <section class="m-sec" id="upgrade" data-standing="free"><div class="m-standing"><div class="main"><div class="plan"><b>{model.viewerPlan === 'Unknown' ? 'Not established' : 'Free'}</b><span>Managed labels, checks and basic history</span></div>
             {personal && <AllowanceGroups capacity={personal.capacity} model={model} />}</div>
             <div class="m-exits"><span class="m-k">Upgrade</span>

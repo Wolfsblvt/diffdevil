@@ -13,14 +13,13 @@ import { loadManage } from '../../lib/manage/model.mjs';
 const runtime = Astro.locals.app;
 const model = await loadManage({ viewer: Astro.locals.viewer, session: Astro.locals.session, runtime });
 const wanted = Astro.url.searchParams.get('ns') ?? '';
-const namespaces = model.namespaces.map((candidate: any) => ({ ...candidate, plan: candidate.defaultPlan }));
-const namespace = namespaces.find((candidate: any) => candidate.login === wanted) ?? namespaces.find((candidate: any) => ['Pro', 'Business'].includes(candidate.plan)) ?? namespaces[0];
+const namespace = model.namespaces.find((candidate: any) => candidate.login === wanted) ?? model.namespaces.find((candidate: any) => ['Pro', 'Business'].includes(candidate.plan)) ?? model.namespaces[0];
 const pro = namespace && ['Pro', 'Business'].includes(namespace.plan);
 const Editor = runtime.premium.pages.manage?.Defaults;
 const namespaceDefault = namespace && namespace.accountId !== null ? await runtime.manage.namespaceDefault(namespace.accountId) : null;
 ---
 <ManagePage model={model} tab="defaults">
-  <div class="m-picker" role="group" aria-label="Namespace">{namespaces.map((candidate: any) => <a href={`/manage/defaults?ns=${encodeURIComponent(candidate.login)}`} aria-current={namespace?.login === candidate.login ? 'page' : undefined}>{candidate.login}{['Pro', 'Business'].includes(candidate.plan) && <span class="a-plan">{candidate.plan}</span>}</a>)}</div>
+  <div class="m-picker" role="group" aria-label="Namespace">{model.namespaces.map((candidate: any) => <a href={`/manage/defaults?ns=${encodeURIComponent(candidate.login)}`} aria-current={namespace?.login === candidate.login ? 'page' : undefined}>{candidate.login}{['Pro', 'Business'].includes(candidate.plan) && <span class="a-plan">{candidate.plan}</span>}</a>)}</div>
   <div class="m-stack">
     {!namespace && <section class="m-sec"><div class="b"><p class="m-lede">No namespace reaches this account through an App installation yet.</p></div></section>}
     {namespace && !pro && <section class="m-sec" data-defaults="free"><header><h2>Defaults</h2><span class="a-plan">Pro</span></header><div class="b"><p class="m-lede">A reusable default for {namespace.login} comes with Pro. On Free, each repository keeps its own policy, from the preset or its <code>.diffdevil.yml</code>.</p><div style="margin-top:12px"><SeePro text="One default for your personal repositories and one per organisation" /></div></div></section>}

@@ -13,12 +13,12 @@ import { D1CommercialStore } from '../../../github-app/commercial-storage.mjs';
 import { createAuthorizationService } from '../../../github-app/authorization.mjs';
 import { createAdmissionService, admissionServiceIdentity } from '../../../github-app/admission.mjs';
 import { commercialFromEnv } from '../../../github-app/commercial.mjs';
-import { createAnalyticalPremiumHost, createBriefRefresher, createPolicyResolver, createRepositoryPermissionReader } from '../../../github-app/app.mjs';
+import { createAnalyticalPremiumHost, createBriefRefresher, createGitHubAppWorker, createPolicyResolver, createRepositoryPermissionReader } from '../../../github-app/app.mjs';
 import { COMMUNITY } from '../premium/registry.mjs';
 import { D1AppReadStore } from './app-store.mjs';
 import { createProtector } from './protector.mjs';
 import { createGitHubUserProvider } from './github-user-provider.mjs';
-import { createEntitlement } from './entitlement.mjs';
+import { createEntitlement, readPersonalProUserId } from './entitlement.mjs';
 import { createPolicyReader } from './policies.mjs';
 import { createAnalytics } from './analytics.mjs';
 import { createLocator } from './locator.mjs';
@@ -80,7 +80,8 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     }
   }
   const appStore = new D1AppStore(env.APP_DB, { now: clock, installationAccounts });
-  const authStore = new D1AuthorizationStore(env.APP_DB, { now: clock });
+  const personalProUserId = readPersonalProUserId(env.APP_PERSONAL_PRO_GITHUB_USER_ID);
+  const authStore = new D1AuthorizationStore(env.APP_DB, { now: clock, personalProUserId });
   const commercialStore = new D1CommercialStore(env.APP_DB, { now: clock });
   const store = new D1AppReadStore(env.APP_DB, { now: clock });
   const sealKey = required(env, 'APP_SEAL_KEY');
@@ -99,7 +100,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   // reports itself unavailable without one.
   const appCredential = typeof env.GITHUB_APP_ID === 'string' && env.GITHUB_APP_ID && typeof env.GITHUB_APP_PRIVATE_KEY === 'string' && env.GITHUB_APP_PRIVATE_KEY;
   const admission = createAdmissionService({ store: appStore, authorize: async request => ['repository-admin', 'delegated-admin'].includes(request.actor?.role),
-    entitlement: ({ repositoryId, actor }) => entitlement.planOfRepository(repositoryId, actor), briefProvider: premium.brief, appAuthor: env.GITHUB_APP_BOT_LOGIN ?? 'diffdevil[bot]',
+    entitlement: ({ repositoryId }) => entitlement.planOfRepository(repositoryId), briefProvider: premium.brief, appAuthor: env.GITHUB_APP_BOT_LOGIN ?? 'diffdevil[bot]',
     refreshBriefs: createBriefRefresher(env, { now: clock }), ...(appCredential ? { previewPolicy: createPolicyResolver(env, { fetch: installationFetch }) } : {}) });
   // A loopback origin is reached as localhost or 127.0.0.1 through local proxies; a deployed https origin is exact.
   const port = new URL(origin).port;
@@ -124,20 +125,22 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     try { commercial = createCommercialFixture(readCommercialFixture(env.APP_COMMERCIAL_FIXTURE), { authorization: authorizationRef, namespaceOf, allowedOrigins, origin, now: clock }); commercialSource = 'fixture'; }
     catch { commercial = undefined; }
   }
+  const manage = new D1ManageStore(env.APP_DB, { now: clock });
   entitlement = createEntitlement({ commercial, namespaceOf, repositoryIdentity: id => authStore.repositoryIdentity(id),
-    personalProUserId: env.APP_PERSONAL_PRO_GITHUB_USER_ID, fixture: env.APP_ENTITLEMENT_FIXTURE, loopback });
+    personalProUserId, organisationConnection: id => manage.freeConnectionOf(id),
+    observeOrganisationAuthority: authorizationRef.observeOrganisationAuthority, fixture: env.APP_ENTITLEMENT_FIXTURE, loopback });
   // Allowances follow the hosted offer when a subscription source exists, and are operator configuration otherwise.
   const allowances = readAllowances(env.APP_PLAN_ALLOWANCES, { hosted: commercial !== undefined });
-  const manage = new D1ManageStore(env.APP_DB, { now: clock });
+  const grantAllowances = personalProUserId === null ? null : readAllowances(env.APP_PLAN_ALLOWANCES, { hosted: true });
   // The selected allowances as the runtime applies them, and a saved choice of what stays applied at the reduction.
-  const operating = createOperating({ database: env.APP_DB, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, now: clock });
+  const operating = createOperating({ database: env.APP_DB, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, grantAllowances, now: clock });
   // Imports and recalculation: durable jobs whose steps run on the same queue behind live deliveries.
   const jobs = new D1HistoryJobStore(env.APP_DB, { now: clock });
   // How far one import reaches: the hosted Free offer imports recent pull requests up to its allowance; paid plans and a
   // Community deployment import all recoverable history; an unestablished plan pauses the import rather than guessing.
   const importScope = async repositoryId => {
-    if (!commercial) return { limit: null };
-    const plan = await entitlement.planOfRepository(repositoryId, null);
+    if (!commercial && allowances.free.importPullRequests === null && grantAllowances === null) return { limit: null };
+    const plan = await entitlement.planOfRepository(repositoryId);
     if (!['free', 'pro', 'business'].includes(plan)) return { unknown: true };
     return { limit: plan === 'free' ? allowances.free.importPullRequests ?? null : null };
   };
@@ -179,7 +182,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     if (!Number.isSafeInteger(accountId) || accountId <= 0) return false;
     const delegation = await manage.delegation(accountId, userId);
     if (!delegationReaches(delegation, repositoryId)) return false;
-    return (await entitlement.planOfRepository(repositoryId, null)) === 'business';
+    return (await entitlement.planOfRepository(repositoryId)) === 'business';
   };
   auth = createAuthorizationService({ store: authStore, admission, analytics: analytics.service, provider, protector, returnContexts: [RETURN_CONTEXT], allowedOrigins, allowedCallbackUrls: [callbackUrl], sessionLifetimeMs: sessionDays * DAY, delegatedAdministration,
     closureRepositories: userId => appStore.personalClosureRepositories(userId),
@@ -192,6 +195,18 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     config: { origin, loopback, sessionDays, callbackUrl, siteOrigin: env.SITE_ORIGIN ?? 'https://diffdevil.dev', worksOrigin, retentionDays, allowedOrigins,
       admissionService: admissionServiceIdentity(origin, env.CF_VERSION_METADATA) },
     now: clock, store, appStore, commercialStore, auth, provider, entitlement, policies, analytics, baseAnalytics, locator, commercial, commercialSource, namespaceOf, premium, manage, participation, participations, participationDelivery, participationConfiguration, participationStore, allowances, automaticSetup,
-    operating, jobs, importScope, queue: env.APP_QUEUE, cache
+    operating, jobs, importScope, grantAllowances, maintainAuthorization: () => authStore.maintain(), queue: env.APP_QUEUE, cache
   };
+}
+
+/** Join the same App services to webhook, Queue and scheduled processing. */
+export function createManagedAppWorker(env, { premium = COMMUNITY, ...options } = {}) {
+  let app;
+  try { app = createAppRuntime(env, { premium, ...options }); } catch { return createGitHubAppWorker({ briefProvider: premium.brief }); }
+  const { participation, participationDelivery } = app;
+  const maintenance = [app.maintainAuthorization, ...(participationDelivery ? [() => participationDelivery.flush()] : [])];
+  return createGitHubAppWorker({ authorization: app.auth, commercial: app.commercial, briefProvider: premium.brief,
+    briefPlan: id => app.entitlement.planOfRepository(id), automaticSetup: app.automaticSetup, operating: app.operating.standing,
+    importScope: app.importScope, currentPolicy: repositoryId => app.policies.current({ repositoryId }), maintain: app.operating.maintain,
+    beforePrune: participation ? () => participation.preserveUse() : undefined, maintenance });
 }

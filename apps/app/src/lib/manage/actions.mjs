@@ -94,6 +94,8 @@ export const MESSAGES = Object.freeze({
   'default-saved': { tone: 'ok', text: 'Default saved as a new revision. A repository adopts it from its own settings.' },
   'default-removed': { tone: 'ok', text: 'Default removed. Repositories keep their own policy over the preset.' },
   'not-pro': { tone: 'err', text: 'A reusable default comes with Pro.' },
+  'grant-connected': { tone: 'ok', text: 'This organisation is connected to your Pro grant. Choose which repositories to run.' },
+  'grant-disconnected': { tone: 'ok', text: 'Your Pro grant no longer covers that organisation. Its settings and history are kept.' },
   'not-github-administrator': { tone: 'err', text: 'Only a current GitHub administrator of this namespace can do this. Funding a plan or being named here doesn\'t make someone one.' },
   'not-business': { tone: 'err', text: 'Linked policies, automatic setup and delegated administration come with Business.' },
   'not-coordinator': { tone: 'err', text: 'Only the namespace\'s administrator or an Account administrator they named can do this.' },
@@ -142,6 +144,7 @@ export const MESSAGES = Object.freeze({
 /** What each action is called in the administrative record. */
 const ACTION_WORDS = Object.freeze({ select: 'Selected to operate', enable: 'Enabled labels and the check', admit: 'Requested admission for the reviewed policy', stop: 'Stopped operating', release: 'Released the slot', swap: 'Swapped in', 'delete-history': 'Deleted history', brief: 'Saved the pull-request message settings',
   fund: 'Funded with a slot', 'release-slot': 'Released the funding slot', link: 'Started the Wolfsblvt Works link', unlink: 'Unlinked Wolfsblvt Works', reconnect: 'Reconnected the funding connection', disconnect: 'Disconnected the funding connection', 'free-connect': 'Connected as the Free organisation', 'free-disconnect': 'Disconnected the Free organisation', 'plan-choice': 'Saved what stays on the lower plan',
+  'grant-connect': 'Connected the Pro grant organisation', 'grant-disconnect': 'Disconnected the Pro grant organisation',
   'default-save': 'Saved the namespace default', 'default-remove': 'Removed the namespace default', 'policy-create': 'Created a policy', 'policy-save': 'Saved a policy revision', 'policy-remove': 'Removed a policy', 'policy-link': 'Linked to a policy', 'policy-unlink': 'Unlinked from its policy', 'policy-publish': 'Published a policy revision', 'policy-retry': 'Retried a publication', 'setup-save': 'Chose automatic setup', 'setup-off': 'Turned automatic setup off', 'delegate-add': 'Named an administrator', 'delegate-remove': 'Removed an administrator' });
 
 const MANAGE_PATH = /^\/manage(?:\/[A-Za-z0-9._\/-]*)?(?:\?[A-Za-z0-9=&%._-]*)?$/u;
@@ -276,6 +279,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
     const model = await fresh();
     const namespace = model.namespaces.find(candidate => candidate.login === repository.owner);
     if (!namespace) return 'unauthorized';
+    if (namespace.funding.kind === 'personal-pro' && namespace.funding.authority !== 'present') return 'plan-unknown';
     const planRefusal = { Unconnected: 'not-connected', Unfunded: 'no-plan', Unknown: 'plan-unknown' }[namespace.plan];
     if (planRefusal) return planRefusal;
     if (!repository.private || holdsSlot(repository)) return null;
@@ -432,13 +436,22 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         return done('unlinked');
       }
       case 'reconnect': {
-        if (!runtime.commercial?.reconnectFundingAuthorization) return done('commercial-unavailable');
+        if (!runtime.commercial?.reconnectFundingAuthorization) {
+          if (!(await fresh()).grantConnection) return done('commercial-unavailable');
+          await runtime.auth.reconnectService(mutation);
+          return done('reconnected');
+        }
         const result = await runtime.commercial.reconnectFundingAuthorization(mutation);
         await flushCommercialReport(result.reportLinkId);
         return done(result.body.ok ? 'reconnected' : 'reconnect-unconfirmed');
       }
       case 'disconnect': {
-        if (!runtime.commercial?.revokeFundingAuthorization) return done('commercial-unavailable');
+        if (!runtime.commercial?.revokeFundingAuthorization) {
+          if (!(await fresh()).grantConnection) return done('commercial-unavailable');
+          const revoked = await runtime.auth.revokeAuthorization(mutation);
+          runtime.cache.clear();
+          return redirect('/sign-in?reason=E_FUNDING_DISCONNECTED', revoked.headers);
+        }
         // Disconnecting removes the retained GitHub grant, which also ends this browser's session; sign-in explains why.
         const result = await runtime.commercial.revokeFundingAuthorization(mutation);
         await flushCommercialReport(result.reportLinkId);
@@ -446,6 +459,31 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         return redirect(`/sign-in?reason=E_FUNDING_DISCONNECTED${result.body.authorityReconciliation === 'required' ? '&reconcile=required' : ''}`, result.headers);
       }
       case 'dismiss-return': { await runtime.manage.clearDeparture(viewer.userId, sessionHash); return done('return-dismissed'); }
+      case 'grant-connect': {
+        const organisationId = integer(form.get('organisation'));
+        const model = await fresh();
+        const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && candidate.kind === 'org');
+        if (!model.personalPro || namespace?.funding.kind !== 'unfunded') return done('not-funded');
+        if (model.serviceConnection === 'disconnected') return done('reconnect-unconfirmed');
+        const observed = await runtime.auth.organisationAuthority({ session: cookie, organisationId });
+        if (observed.userId !== viewer.userId || observed.authority !== 'present') return done('not-github-administrator');
+        if (!(await runtime.entitlement.viewerAccess(session.actor)).personalPro) return done('not-funded');
+        if (!await runtime.manage.connectFree(viewer.userId, organisationId, sessionHash, { personalPro: true })) return done('free-taken');
+        return done('grant-connected');
+      }
+      case 'grant-disconnect': {
+        const model = await fresh();
+        const organisationId = integer(form.get('organisation')) ?? model.grantConnection?.organisationId;
+        if (!organisationId || runtime.entitlement.grantUserId === null) return done('not-funded');
+        if (organisationId !== model.grantConnection?.organisationId) {
+          const namespace = model.namespaces.find(candidate => candidate.accountId === organisationId && candidate.funding.kind === 'personal-pro');
+          if (!namespace) return done('not-funded');
+          const observed = await runtime.auth.organisationAuthority({ session: cookie, organisationId });
+          if (observed.userId !== viewer.userId || observed.authority !== 'present') return done('not-github-administrator');
+        }
+        const disconnected = await runtime.manage.disconnectGrantOrganisation({ organisationId, grantUserId: runtime.entitlement.grantUserId, actorId: viewer.userId, sessionHash });
+        return done(disconnected ? 'grant-disconnected' : 'not-funded');
+      }
       case 'free-connect': {
         const organisationId = integer(form.get('organisation'));
         const model = await fresh();
@@ -458,6 +496,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
       }
       case 'free-disconnect': {
         const model = await fresh();
+        if (model.personalPro) return done('invalid');
         if (model.freeConnected) for (const repository of model.freeConnected.repositories) if (repository.standing?.executionActive) await stopRepository(repository, { keepSelection: true });
         await runtime.manage.disconnectFree(viewer.userId, sessionHash);
         return done('free-disconnected');
@@ -513,8 +552,8 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const current = await admission(repository.repositoryId);
         const model = await fresh();
         const namespace = model.namespaces.find(candidate => candidate.login === repository.owner);
-        if (!namespace || namespace.defaultPlan !== 'Pro' || namespace.accountId === null) return done('not-pro-default');
-        if (namespace.plan !== 'Pro' && await runtime.entitlement.planOfRepository(repository.repositoryId, session.actor) !== 'pro') return done('not-pro-default');
+        if (!namespace || namespace.plan !== 'Pro' || namespace.accountId === null) return done('not-pro-default');
+        if (model.personalPro && await runtime.entitlement.planOfRepository(repository.repositoryId) !== 'pro') return done('not-pro-default');
         const namespaceDefault = await runtime.manage.namespaceDefault(namespace.accountId);
         if (!namespaceDefault) return done('no-default');
         if (namespaceDefault.revision !== Number(form.get('defaultRevision'))) return done('default-unchanged');
@@ -541,7 +580,7 @@ export async function handleManageAction(request, { runtime, session, viewer, ex
         const model = await fresh();
         const namespace = model.namespaces.find(candidate => candidate.accountId === accountId);
         if (!namespace) return done('invalid');
-        if (!['Pro', 'Business'].includes(namespace.defaultPlan)) return done('not-pro');
+        if (!['Pro', 'Business'].includes(namespace.plan)) return done('not-pro');
         if (action === 'default-remove') { await runtime.manage.removeNamespaceDefault(accountId, sessionHash); return done('default-removed'); }
         const { readNamespaceDefault } = await import('./defaults.mjs');
         let parsed;

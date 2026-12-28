@@ -11,9 +11,11 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { createGitHubAppWorker } from '../../github-app/app.mjs';
+import { normalizeWebhookEvent } from '../../github-app/contracts.mjs';
+import { FakeGitHub, json } from '../../../src/diffdevil/tests/helpers/github.mjs';
 import { D1AuthorizationStore } from '../../github-app/authorization-storage.mjs';
 import { createProtector } from '../src/lib/protector.mjs';
-import { createAppRuntime } from '../src/lib/runtime.mjs';
+import { createAppRuntime, createManagedAppWorker } from '../src/lib/runtime.mjs';
 import { authSession, authLogout, briefPreview, openSession, cookieValue, SESSION_COOKIE } from '../src/lib/routes.mjs';
 import { scopeRepositories, loadTitles, resolveViewer } from '../src/lib/viewer.mjs';
 import { loadView, entitlementFor, namespacePlan } from '../src/lib/view.mjs';
@@ -182,7 +184,7 @@ test('Personal Pro reaches the signed-in user and their verified personal analyt
   assert.equal((await read(granted, cookie, personal)).aggregatePlan, 'pro');
   assert.equal((await read(granted, cookie, organisation)).aggregatePlan, 'free');
   assert.deepEqual(premiumReads, [[personalRepository], [personalRepository], [personalRepository]]);
-  assert.equal(await granted.entitlement.planOfRepository(personalRepository, null), 'free');
+  assert.equal(await granted.entitlement.planOfRepository(personalRepository), 'pro');
   assert.equal(await granted.entitlement.planOfRepository(9999, { userId: USER.id }), 'free');
 
   const anotherGitHubUser = createFakeGitHub({ user: { ...USER, id: 456, login: 'kai-sample' }, token: 'another-fixture-user-token' });
@@ -191,6 +193,7 @@ test('Personal Pro reaches the signed-in user and their verified personal analyt
   const otherAccess = await read(another, anotherCookie, all);
   assert.equal(otherAccess.aggregatePlan, 'free');
   assert.deepEqual(otherAccess.premium.repositoryIds, []);
+  assert.equal((await read(another, anotherCookie, personal)).aggregatePlan, 'pro', 'an eligible collaborator reads the funded scope');
   assert.equal((await request(granted, undefined, all)).status, 401);
 
   github.state.inaccessibleRepositoryIds.add(personalRepository);
@@ -206,13 +209,15 @@ test('Personal Pro reaches the signed-in user and their verified personal analyt
   }
 });
 
-test('Personal Pro preserves Free connections and commercial plans while permitting the personal default', async () => {
-  const { app: compose } = await fixture();
-  const grant = { APP_PERSONAL_PRO_GITHUB_USER_ID: '123' };
+test('Personal Pro uses the included organisation only after explicit connection and current GitHub administration', async () => {
+  const { app: compose, github, env: baseEnv, clock } = await fixture();
+  const allowances = { APP_PLAN_ALLOWANCES: '{"free":{"private":1,"importPullRequests":100},"proOrganisation":{"private":3}}' };
+  const grant = { ...allowances, APP_PERSONAL_PRO_GITHUB_USER_ID: '123' };
   const app = compose(undefined, { env: grant });
-  const { viewer, opened: session } = await viewerFor(app);
+  const { cookie, opened: session } = await viewerFor(app);
   const scope = 7001;
   const submit = async (runtime, fields) => {
+    const viewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache });
     const request = new Request(`${ORIGIN}/manage/action`, { method: 'POST', headers: { origin: ORIGIN }, body: new URLSearchParams(fields) });
     const response = await handleManageAction(request, { runtime, session, viewer });
     return new URL(response.headers.get('location'), ORIGIN).searchParams.get('m');
@@ -220,25 +225,139 @@ test('Personal Pro preserves Free connections and commercial plans while permitt
   const document = '{"version":1,"presets":["size@1"]}';
   try {
     assert.equal(await app.manage.connectFree(USER.id, scope), true);
-    const model = await loadManage({ viewer, session, runtime: app });
-    assert.equal(model.viewerPlan, 'Free');
-    assert.equal(model.personalPro, true);
-    assert.equal(model.freeConnected.accountId, scope);
-    assert.equal(model.freeConnected.capacity.pooled, true);
+    assert.equal(await app.entitlement.planOfRepository(1001), 'free', 'a pre-existing Free connection needs a Pro confirmation');
+    assert.equal((await app.auth.serviceConnection({ session: cookie })).body.serviceConnection, 'not-retained');
+    assert.deepEqual(await app.importScope(1001), { limit: 100 });
     assert.equal(await submit(app, { action: 'default-save', namespace: USER.id, document }), 'default-saved');
     assert.equal(await submit(app, { action: 'default-save', namespace: scope, document }), 'not-pro');
-    assert.equal(await submit(app, { action: 'default-apply', repository: 'ada-sample/dotfiles', defaultRevision: '0' }), 'default-unchanged');
-    assert.equal(await submit(app, { action: 'default-apply', repository: 'parser-guild/parser-lab', defaultRevision: '0' }), 'not-pro-default');
+    assert.equal(await submit(app, { action: 'grant-connect', organisation: 7002 }), 'not-funded');
+    assert.equal(await submit(app, { action: 'grant-connect', organisation: scope }), 'grant-connected');
+    assert.equal(await app.entitlement.planOfRepository(1001), 'pro');
+    assert.equal(await app.entitlement.planOfRepository(1006), 'free');
+    const viewer = await resolveViewer({ reads: session.reads, actor: session.actor, store: app.store, entitlement: app.entitlement, cache: app.cache });
+    const model = await loadManage({ viewer, session, runtime: app });
+    assert.equal(model.viewerPlan, 'Pro');
+    assert.equal(model.grantConnection.organisationId, scope);
+    const organisation = model.namespaces.find(namespace => namespace.accountId === scope);
+    assert.equal(organisation.capacity.of, 3);
+    assert.equal(organisation.capacity.pooled, false);
+    assert.equal(model.namespaces.find(namespace => namespace.kind === 'user').capacity.kind, 'unlimited');
+    assert.deepEqual(await app.importScope(1001), { limit: null });
+    assert.deepEqual(await app.importScope(1004), { limit: null });
+    assert.equal((await app.operating.standing(1001)).execution, 'allowed');
+    await app.manage.select(1003, USER.id);
+    try {
+      const smallerLimit = compose(undefined, { env: { ...grant, APP_PLAN_ALLOWANCES: '{"proOrganisation":{"private":1}}' } });
+      assert.equal((await smallerLimit.operating.standing(1001)).reason, 'over-allowance-unchosen');
+      assert.equal((await smallerLimit.operating.standing(1004)).execution, 'allowed', 'organisation capacity does not pool with personal Pro');
+    } finally { await app.manage.deselect(1003); }
+    assert.equal(await submit(app, { action: 'default-save', namespace: scope, document }), 'default-saved');
+    assert.equal(await submit(app, { action: 'default-apply', repository: 'parser-guild/parser-lab', defaultRevision: '0' }), 'default-unchanged');
+    assert.equal((await app.auth.serviceConnection({ session: cookie })).body.serviceConnection, 'retained');
+
+    github.state.roles.set('parser-guild', 'member');
+    assert.equal(await app.entitlement.planOfRepository(1001), 'free');
+    assert.equal((await app.operating.standing(1001)).execution, 'held');
+    github.state.roles.delete('parser-guild');
+
+    const normal = compose(undefined, { env: allowances });
+    assert.equal(await normal.entitlement.planOfRepository(1001), 'free');
+    assert.deepEqual(await normal.importScope(1001), { limit: 100 });
+    assert.equal((await normal.operating.standing(1001)).execution, 'held', 'the restored Free pool counts both private repositories');
+
+    for (const [fixture, expected] of [[COMMERCIAL_FREE, 'pro'], [COMMERCIAL_PRO, 'pro'], [COMMERCIAL_BUSINESS, 'business']]) {
+      const commercial = compose(undefined, { env: { ...grant, APP_COMMERCIAL_FIXTURE: JSON.stringify(fixture) } });
+      assert.equal(await commercial.entitlement.planOfViewer(session.actor), expected);
+      assert.equal(await commercial.entitlement.planOfRepository(1001), expected);
+      assert.equal((await commercial.entitlement.viewerAccess(session.actor)).personalPro, fixture === COMMERCIAL_FREE);
+    }
+
+    const logout = await authLogout(new Request(`${ORIGIN}/auth/logout`, { method: 'POST', headers: { origin: ORIGIN, cookie: `${SESSION_COOKIE}=${cookie}` } }), app);
+    assert.match(logout.headers.get('location'), /signed-out=retained/u);
+    assert.equal(await app.entitlement.planOfRepository(1001), 'pro', 'the Queue does not need a browser session');
+    const owner = await viewerFor(app);
+    await app.auth.revokeAuthorization({ session: owner.cookie, origin: ORIGIN, method: 'POST' });
+    assert.equal(await app.entitlement.planOfRepository(1001), 'unknown');
+    const returned = await viewerFor(app);
+    assert.equal(await app.entitlement.planOfRepository(1001), 'unknown', 'sign-in alone does not reconnect funding');
+    await app.auth.reconnectService({ session: returned.cookie, origin: ORIGIN, method: 'POST' });
+    assert.equal(await app.entitlement.planOfRepository(1001), 'pro');
+    await app.manage.revokeUserSessions(USER.id);
+    assert.ok(await new D1AuthorizationStore(app.appStore.database).authorization(USER.id));
+    await normal.maintainAuthorization();
+    assert.equal(await new D1AuthorizationStore(app.appStore.database).authorization(USER.id), null, 'with the grant removed, dormant retention ends');
+    const active = await viewerFor(app);
+    const otherToken = 'fixture-other-administrator';
+    const otherGitHub = createFakeGitHub({ user: { ...USER, id: 456, login: 'kai-sample' }, token: otherToken });
+    const other = createAppRuntime({ ...baseEnv, ...grant }, { now: () => clock.value, fetch: async (input, init) => {
+      const { pathname } = new URL(String(input));
+      const authorization = new Headers(init?.headers).get('authorization');
+      if (pathname === '/login/oauth/access_token' || authorization === `Bearer ${otherToken}`
+        || (pathname.endsWith('/token') && JSON.parse(init.body).access_token === otherToken)) return otherGitHub.fetch(input, init);
+      return github.fetch(input, init);
+    } });
+    const collaborator = await viewerFor(other);
+    const form = new URLSearchParams({ action: 'grant-disconnect', organisation: scope });
+    const response = await handleManageAction(new Request(`${ORIGIN}/manage/do`, { method: 'POST', headers: { origin: ORIGIN }, body: form }),
+      { runtime: other, viewer: collaborator.viewer, session: collaborator.opened });
+    assert.equal(new URL(response.headers.get('location'), ORIGIN).searchParams.get('m'), 'grant-disconnected');
+    assert.equal(await app.entitlement.planOfRepository(1001), 'free');
+    assert.equal(await app.entitlement.planOfViewer(active.opened.actor), 'pro');
   } finally {
+    github.state.roles.delete('parser-guild');
     await app.manage.removeNamespaceDefault(USER.id);
+    await app.manage.removeNamespaceDefault(scope);
     await app.manage.disconnectFree(USER.id);
   }
+});
 
-  for (const [fixture, expected] of [[COMMERCIAL_FREE, 'pro'], [COMMERCIAL_PRO, 'pro'], [COMMERCIAL_BUSINESS, 'business']]) {
-    const commercial = compose(undefined, { env: { ...grant, APP_COMMERCIAL_FIXTURE: JSON.stringify(fixture) } });
-    assert.equal(await commercial.entitlement.planOfViewer(session.actor), expected);
-    const ordinary = compose(undefined, { env: { APP_COMMERCIAL_FIXTURE: JSON.stringify(fixture) } });
-    assert.equal(await commercial.entitlement.planOfRepository(1001, session.actor), await ordinary.entitlement.planOfRepository(1001, session.actor));
+test('Personal Pro preview and queued publication use the same brief eligibility, including after revocation', async t => {
+  const { env, github, clock } = await fixture();
+  const repositoryId = 1005, installationId = 9;
+  const fake = new FakeGitHub();
+  // Both the Worker installation client and the signed-in user speak only to these doubles.
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === `/repositories/${repositoryId}`) return json({ id: repositoryId, full_name: 'example/repository' });
+    if (url.pathname.startsWith('/repos/example/repository/check-runs')) return json({ id: 99 }, init?.method === 'POST' ? 201 : 200);
+    if (url.pathname.startsWith('/repos/example/repository/')) return fake.fetch(input, init);
+    return github.fetch(input, init);
+  });
+  const marker = 'Synthetic premium context';
+  const premium = composePremium({ brief: {
+    kind: 'diffdevil.pr-brief-provider', version: 1, modules: ['neighbours'],
+    facts: (_kit, input) => input,
+    contributions: () => [{ id: 'neighbours', tier: 'premium', slot: 'lead', standing: 'shown', visible: marker }]
+  } });
+  const sourceEnv = { ...env, GITHUB_APP_BOT_LOGIN: fake.author.login };
+  const grantedEnv = { ...sourceEnv, APP_PERSONAL_PRO_GITHUB_USER_ID: '123' };
+  const app = createAppRuntime(grantedEnv, { premium, now: () => clock.value });
+  const { cookie } = await signIn(app);
+  const settings = { mode: 'standard', modules: ['neighbours'] };
+  const previous = await app.appStore.repositoryAdmission(repositoryId);
+  const saved = await app.auth.updateAdmission({ session: cookie, repositoryId, method: 'POST', origin: ORIGIN,
+    settings: { revision: previous.revision, configuration: { repository: {}, brief: settings } } });
+  async function check(runtimeEnv, action, expectsPremium) {
+    const runtime = createAppRuntime(runtimeEnv, { premium, now: () => clock.value });
+    const { body: preview } = await runtime.auth.previewBrief({ session: cookie, repositoryId, settings });
+    assert.equal(preview.effects, 'none');
+    assert.equal(preview.states.exact.markdown.includes(marker), expectsPremium);
+    const body = normalizeWebhookEvent('pull_request', { action, installation: { id: installationId }, repository: { id: repositoryId },
+      pull_request: { number: 42 } }, new Date().toISOString(), `personal-pro-${action}`);
+    const results = [];
+    await createManagedAppWorker(runtimeEnv, { premium }).queue({ messages: [{ id: body.deliveryId, body,
+      ack() { results.push('ack'); }, retry() { results.push('retry'); } }] }, runtimeEnv);
+    assert.deepEqual(results, ['ack']);
+    assert.equal(fake.comments.length, 1, 'the same owned brief is created or reconciled');
+    assert.equal(fake.comments[0].body.includes(marker), expectsPremium);
+    assert.match(fake.comments[0].body, /This change/u);
+  }
+  try {
+    await check(grantedEnv, 'opened', true);
+    await check(sourceEnv, 'synchronize', false);
+  } finally {
+    await app.auth.updateAdmission({ session: cookie, repositoryId, method: 'POST', origin: ORIGIN,
+      settings: { revision: saved.body.revision, configuration: previous.configuration.value ?? { repository: {} } } });
   }
 });
 

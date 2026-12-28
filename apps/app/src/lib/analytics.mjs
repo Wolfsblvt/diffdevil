@@ -16,7 +16,7 @@ export function createAnalytics({ appStore, entitlement, policies, namespaceOf, 
     ...(premium ? { premium } : {}),
     // The acting reader's authorised set was resolved from their current GitHub reach for this request.
     authorize: async ({ repositoryId, actor }) => Array.isArray(actor?.authorizedRepositoryIds) && actor.authorizedRepositoryIds.includes(repositoryId),
-    entitlement: async ({ repositoryId, actor }) => repositoryId === null ? entitlement.planOfViewer(actor) : entitlement.planOfRepository(repositoryId, actor),
+    entitlement: async ({ repositoryId, actor }) => repositoryId === null ? entitlement.planOfViewer(actor) : entitlement.planOfRepository(repositoryId),
     // The namespace a subscription may fund is the installation's numeric GitHub account, recorded from webhook identities.
     namespace: async ({ repositoryId }) => namespaceOf({ repositoryId }),
     currentPolicy: ({ repositoryId }) => policies.current({ repositoryId }),
