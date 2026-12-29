@@ -178,12 +178,27 @@ test('a stale consent recompose keeps the first-pass label write actionable afte
     assert.equal(JSON.parse(preEffect.projection_json).providerEffectState, 'not-started');
     assert.equal(repository.writes().length, writes);
 
+    const legacyEnvelope = { installationId: 9, repositoryId: 17, pullRequest: 42, deliveryId: 'legacy-repair' };
+    const legacyDelivery = await store.claimDelivery(legacyEnvelope);
+    const legacyLease = await store.claimExecution(legacyEnvelope, legacyDelivery);
+    await store.finish(legacyEnvelope, legacyLease, 'repair', { code: 'E_PLAN_STALE', repair: { kind: 'execution', projection: {
+      observations: [{ kind: 'label.select', outcome: 'unchanged', request: 'not-needed', readback: 'verified' }]
+    } } });
+    const legacyProjection = { observations: [{ kind: 'label.select', outcome: 'unchanged', request: 'not-needed', readback: 'verified' }] };
+    await database.prepare("UPDATE repairs SET projection_json=? WHERE repair_id='delivery:legacy-repair'")
+      .bind(JSON.stringify(legacyProjection)).run();
+    await database.prepare("UPDATE deliveries SET retry_effects_json=NULL WHERE delivery_id='legacy-repair'").run();
+    assert.deepEqual(await database.prepare("SELECT fence, retry_effects_json FROM deliveries WHERE delivery_id='legacy-repair'").first(),
+      { fence: 1, retry_effects_json: null }, 'the migrated legacy row has no evidence for earlier attempts');
+
     pull.state = 'closed';
     await deliver('closed', 'closed');
     assert.deepEqual(await database.prepare('SELECT state, code FROM deliveries WHERE delivery_id=?').bind('closed').first(),
       { state: 'rejected', code: 'E_PULL_REQUEST_CLOSED' });
     assert.deepEqual(await repair('recompose'), beforeClose);
     assert.equal((await repair('pre-effect')).state, 'complete');
+    assert.deepEqual(await repair('legacy-repair'), { repair_kind: 'execution', state: 'open', code: 'E_PLAN_STALE',
+      projection_json: JSON.stringify(legacyProjection) }, 'the actual trusted Queue close leaves the legacy repair unchanged');
   } finally { await runtime.dispose(); }
 });
 

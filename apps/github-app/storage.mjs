@@ -31,6 +31,10 @@ function hasNoProviderEffect(projection) {
   if (projection?.providerEffectState === 'not-started') return observations === undefined || noWrites;
   return noWrites && observations.length > 0;
 }
+function hasCompleteNoEffectEvidence(projection) {
+  return hasNoProviderEffect(projection)
+    && (projection?.deliveryNoEffect === true || projection?.providerEffectState === 'not-started');
+}
 function priorDeliveryEffects(row) {
   if (row.fence === 1) return undefined;
   const saved = parseEvidence(row.retry_effects_json);
@@ -39,12 +43,14 @@ function priorDeliveryEffects(row) {
     observations: Array.isArray(saved?.observations) ? saved.observations : [] };
 }
 function repairWithPriorEffects(repair, prior) {
-  if (!prior) return repair;
-  const deliveryNoEffect = prior.noEffect && hasNoProviderEffect(repair?.projection);
+  const deliveryNoEffect = (!prior || prior.noEffect) && hasNoProviderEffect(repair?.projection);
   const { providerEffectState, ...projection } = repair?.projection ?? {};
   const kind = repair?.kind ?? 'execution';
-  return { ...repair, kind: kind === 'execution' && !prior.noEffect ? 'effect-reconciliation' : kind,
-    projection: { ...projection, deliveryNoEffect, observations: [...prior.observations, ...(projection.observations ?? [])],
+  const observations = [...(prior?.observations ?? []), ...(projection.observations ?? [])];
+  return { ...repair, kind: prior && kind === 'execution' && !prior.noEffect ? 'effect-reconciliation' : kind,
+    projection: { ...projection,
+      ...(prior || deliveryNoEffect ? { deliveryNoEffect } : {}),
+      ...(prior || Array.isArray(projection.observations) ? { observations } : {}),
       ...(deliveryNoEffect && providerEffectState ? { providerEffectState } : {}) } };
 }
 
@@ -143,7 +149,7 @@ export class D1AppStore {
     const rows = await this.statement("SELECT repair_id, projection_json FROM repairs WHERE repository_id=? AND pull_request=? AND repair_kind IN ('execution', 'effect-reconciliation') AND state='open'", envelope.repositoryId, envelope.pullRequest).all();
     const repairIds = [];
     for (const row of rows.results ?? []) {
-      if (!hasNoProviderEffect(parseEvidence(row.projection_json)) || !row.repair_id.startsWith('delivery:')) continue;
+      if (!hasCompleteNoEffectEvidence(parseEvidence(row.projection_json)) || !row.repair_id.startsWith('delivery:')) continue;
       const deliveryId = row.repair_id.slice('delivery:'.length);
       const outcome = await this.statement(`SELECT o.status, o.effect_count, d.fence, d.retry_effects_json FROM operational_results o
         JOIN deliveries d ON d.delivery_id=o.delivery_id WHERE o.delivery_id=?`, deliveryId).first();
