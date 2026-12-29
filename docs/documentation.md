@@ -37,7 +37,7 @@ children rather than displaying only links. Concepts distinguish tempting wrong
 interpretations, references explain exact contracts, and Help routes symptoms back
 to the reader's original task.
 
-The selected reading order is **START**, **USE DIFFDEVIL**, **WRITE POLICY**,
+The selected reading order is **START**, **USE diffdevil**, **WRITE POLICY**,
 **UNDERSTAND**, **REFERENCE** and **HELP**. Exact pages, independent public routes,
 category links, default disclosure state and aliases live in
 [`apps/manual/manifest.mjs`](../apps/manual/manifest.mjs), not an inferred mapping
