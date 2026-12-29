@@ -12,9 +12,10 @@ import { D1AppStore } from './storage.mjs';
 import { createAdmissionService } from './admission.mjs';
 import { DEFAULT_SIZE_POLICY, readConfigurationExport, resolveEffectivePolicy } from './configuration.mjs';
 import { FakeRepository } from './fake-repository.mjs';
+import { json } from '../../src/diffdevil/tests/helpers/github.mjs';
 
 const migrations = ['0001_initial.sql', '0002_consent-provenance.sql', '0003_preserve-active-consent.sql', '0004_admission-settings.sql', '0005_offboarding-consent-tombstones.sql', '0006_user-authorization.sql', '0007_consent-actors.sql', '0008_history_analytics.sql', '0009_analytical_app.sql',
-  '0010_commercial-links.sql', '0011_service-connection.sql', '0012_manage.sql', '0013_business.sql', '0014_operating-continuity.sql', '0015_participation.sql', '0016_shared_size_observations.sql', '0017_authorization-refresh.sql'];
+  '0010_commercial-links.sql', '0011_service-connection.sql', '0012_manage.sql', '0013_business.sql', '0014_operating-continuity.sql', '0015_participation.sql', '0016_shared_size_observations.sql', '0017_authorization-refresh.sql', '0019_delivery-retry-effects.sql'];
 const projection = {
   schemaVersion: 3, engineVersion: 'engine-v1', reportVersion: 'report-v1', metricVersion: 'metrics-v1', source: { base: 'base', head: 'head' }, evidence: 'exact', fileSet: { complete: true, total: { status: 'exact', value: 1 } }, totals: {}, configuredResults: [], gaps: [], files: [{ ordinal: 0, raw: {}, lines: {} }], effects: [{ kind: 'label.add', outcome: 'changed', request: 'accepted', readback: 'verified' }]
 };
@@ -91,7 +92,7 @@ test('the App preserves pre-effect evidence and earlier writes through a later s
   try {
     const worker = createGitHubAppWorker({ store: fixture.store, async execute(envelope) {
       if (envelope.action === 'closed') throw Object.assign(new Error('closed'), { code: 'E_PULL_REQUEST_CLOSED', trustedPullRequestState: 'closed' });
-      throw Object.assign(new Error('stale base'), { code: 'E_POLICY_STALE', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'plan' }],
+      throw Object.assign(new Error('stale base'), { code: 'E_POLICY_STALE', providerEffectState: 'not-started', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'apply' }],
         ...(envelope.pullRequest === 43 ? { observations: [{ kind: 'label.add', outcome: 'changed', request: 'accepted', readback: 'verified' }] } : {}) });
     } });
     async function run(deliveryId, action, pullRequest = 42) {
@@ -162,7 +163,7 @@ test('a stale consent recompose keeps the first-pass label write actionable afte
     assert.equal(beforeClose.repair_kind, 'effect-reconciliation');
     assert.equal(beforeClose.state, 'open');
     const evidence = JSON.parse(beforeClose.projection_json);
-    assert.ok(evidence.diagnostics.some(({ code, phase }) => code === 'E_POLICY_STALE' && phase === 'plan'));
+    assert.ok(evidence.diagnostics.some(({ code, phase }) => code === 'E_POLICY_STALE' && phase === 'apply'));
     assert.equal(evidence.providerEffectState, undefined);
     assert.ok(evidence.observations.some(observation => observation.kind === 'label.add' && observation.outcome === 'changed'
       && observation.request === 'acknowledged' && observation.readback === 'verified'));
@@ -183,6 +184,85 @@ test('a stale consent recompose keeps the first-pass label write actionable afte
       { state: 'rejected', code: 'E_PULL_REQUEST_CLOSED' });
     assert.deepEqual(await repair('recompose'), beforeClose);
     assert.equal((await repair('pre-effect')).state, 'complete');
+  } finally { await runtime.dispose(); }
+});
+
+test('Queue retries preserve known and unknown effects, and a final summary settles only proven no-write repairs', async () => {
+  const clock = { value: '2026-09-17T00:00:00.000Z' };
+  const { runtime, database, store } = await localStore(clock, ['wrote-1', 'wrote-2', 'lost-1', 'lost-2', 'clean-1', 'clean-2', 'closed']);
+  try {
+    await store.recordLifecycle({ installationId: 9, action: 'created', addedRepositories: [17], removedRepositories: [] });
+    await store.setRepositoryExecution(17, { enabled: true, origin: 'fixture' });
+    await store.setRepositoryConsent(17, { enabled: true, retentionDays: 30, origin: 'fixture' });
+    await store.setRepositoryConfiguration(17, { repository: {}, brief: { mode: 'standard', finalSummary: true } }, 'fixture');
+
+    const repository = new FakeRepository();
+    const pull = repository.add(42);
+    let acquisitions = 0;
+    let limitAt = 2;
+    let moveBaseAt = 3;
+    const fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith('/pulls/42/files') && ++acquisitions === limitAt) return json({}, 429);
+      const response = await repository.fetch(input, init);
+      if (pathname.endsWith('/issues/42/labels') && init?.method === 'POST' && response.ok) {
+        await store.setRepositoryConsent(17, { enabled: false, origin: 'fixture' });
+      }
+      if (acquisitions === moveBaseAt && pathname.endsWith('/pulls/42') && response.ok) {
+        pull.base = String(acquisitions).repeat(40);
+        moveBaseAt = undefined;
+      }
+      return response;
+    };
+    const worker = createGitHubAppWorker({ store, now: () => clock.value,
+      clientFactory: async () => new GitHubClient({ fetch, readRetries: 0 }),
+      collectAnalytics: async () => ({ status: 'disabled' }) });
+    const envelope = (id, action = 'synchronize') => normalizeWebhookEvent('pull_request',
+      { action, installation: { id: 9 }, repository: { id: 17 }, pull_request: { number: 42 } }, clock.value, id);
+    async function deliver(id, expected, action) {
+      const calls = [];
+      await worker.queue({ messages: [{ id, body: envelope(id, action), ack() { calls.push('ack'); }, retry() { calls.push('retry'); } }] },
+        { GITHUB_APP_ID: '1', GITHUB_APP_BOT_LOGIN: pull.author.login });
+      assert.deepEqual(calls, [expected]);
+    }
+    const repair = id => database.prepare('SELECT repair_kind, state, code, projection_json FROM repairs WHERE repair_id=?').bind(`delivery:${id}`).first();
+
+    await deliver('wrote', 'retry');
+    assert.equal(acquisitions, 2);
+    assert.ok(pull.labels.has('size/XS'));
+    assert.deepEqual(repository.owned(42), []);
+    await deliver('wrote', 'ack');
+    const wrote = await repair('wrote');
+    assert.equal(wrote?.code, 'E_POLICY_STALE');
+    assert.equal(wrote.repair_kind, 'effect-reconciliation');
+    const evidence = JSON.parse(wrote.projection_json);
+    assert.ok(evidence.observations.some(observation => observation.kind === 'label.add' && observation.request === 'acknowledged' && observation.readback === 'verified'));
+    assert.notEqual(evidence.providerEffectState, 'not-started');
+
+    const lost = envelope('lost');
+    await store.claimExecution(lost, await store.claimDelivery(lost));
+    clock.value = '2026-09-17T00:02:00.000Z';
+    moveBaseAt = acquisitions + 1;
+    await deliver('lost', 'ack');
+    assert.equal((await repair('lost')).code, 'E_POLICY_STALE');
+
+    limitAt = acquisitions + 1;
+    moveBaseAt = acquisitions + 2;
+    await deliver('clean', 'retry');
+    await deliver('clean', 'ack');
+    assert.equal((await repair('clean')).code, 'E_POLICY_STALE');
+
+    pull.state = 'closed';
+    pull.before = call => call.method === 'GET' && call.path.endsWith('/pulls/42') && call.accept !== 'application/vnd.github.diff'
+      ? json({ number: 42, state: 'closed', merged: true, head: { sha: pull.head }, base: { sha: pull.base, repo: { full_name: 'example/repository' } }, changed_files: pull.files.length })
+      : undefined;
+    await deliver('closed', 'ack', 'closed');
+    assert.match(repository.owned(42)[0]?.body ?? '', /^### Merged/u);
+    assert.deepEqual(await database.prepare('SELECT status, effect_count FROM operational_results WHERE delivery_id=?').bind('closed').first(),
+      { status: 'verified', effect_count: 1 });
+    assert.equal((await repair('clean')).state, 'complete');
+    assert.equal((await repair('lost')).state, 'open');
+    assert.deepEqual(await repair('wrote'), wrote);
   } finally { await runtime.dispose(); }
 });
 

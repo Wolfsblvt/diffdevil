@@ -77,7 +77,7 @@ function repairProjection(error) {
     : undefined;
   // Any attempted provider write makes this an effect reconciliation: its acknowledgement and readback must be re-read.
   const attempted = observations.some(value => value.request !== 'not-needed');
-  const preEffectExit = !attempted && diagnostics.some(diagnostic => diagnostic.phase === 'plan' && ['E_PLAN_STALE', 'E_POLICY_STALE'].includes(diagnostic.code));
+  const preEffectExit = !attempted && error?.providerEffectState === 'not-started';
   return { kind: errorCode(error) === 'E_CHECK_PUBLICATION' ? 'check-publication' : errorCode(error) === 'E_EFFECT_INCOMPLETE' || attempted ? 'effect-reconciliation' : 'execution', identity, projection: { code: stable(errorCode(error), 'E_APP_EXECUTION'), diagnostics, observations, ...(preEffectExit ? { providerEffectState: 'not-started' } : {}) } };
 }
 
@@ -518,29 +518,36 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
     const terminal = { repositoryId: envelope.repositoryId, pullRequest: envelope.pullRequest, base: snapshot.base, head: snapshot.head };
     const summary = await atExecutionStage('E_APP_FINAL_SUMMARY', 'final-summary', () => postFinalSummary({ client, target, policy, author, beforeWrite: renewLease, links, identity: terminal }));
     if (summary.status === 'not-merged') throw Object.assign(closedPullRequestError(), refresh ? { refresh } : {});
-    return { status: 'verified', policyId: policy.policy.id, finalSummary: summary.status, effectCount: summary.status === 'created' ? 1 : 0, ...(refresh ? { refresh } : {}) };
+    return { status: 'verified', trustedPullRequestState: 'closed', policyId: policy.policy.id, finalSummary: summary.status,
+      effectCount: summary.status === 'created' ? 1 : 0, ...(refresh ? { refresh } : {}) };
   }
   const provisionalIdentity = { repositoryId: envelope.repositoryId, pullRequest: envelope.pullRequest, repository: target.repository, base: snapshot.base, head: snapshot.head, policyId: policy.policy.id };
   await atExecutionStage('E_APP_CHECK_REREQUEST', 'check-rerequest', () => assertRerequest(client, store, envelope, provisionalIdentity, Number(env.GITHUB_APP_ID)));
   let inputs = standard ? await briefInputs(dependencies, envelope, target, client, policy) : undefined;
   const observed = {};
   const applyObservations = [];
+  let writeAdmitted = false;
+  const applyEvidence = () => ({ observations: applyObservations, ...(!writeAdmitted ? { providerEffectState: 'not-started' } : {}) });
   const apply = async () => {
     try {
       const outcome = await atExecutionStage('E_APP_POLICY_EXECUTION', 'policy-execution', async () => {
         const result = await applyGitHubPolicy(client, target, policy.policy, { definitions: 'ensure', commentAuthor: author, occasionId: deliveryId, expectedPolicyBase: policy.expectedPolicyBase,
           // The lease is renewed before every write; the brief's write also re-asserts the history consent its body relied on.
-          beforeWrite: async write => { await renewLease(); await historyPublicationGuard({ store, repositoryId: envelope.repositoryId, inputs })(write); },
+          beforeWrite: async write => {
+            await renewLease();
+            await historyPublicationGuard({ store, repositoryId: envelope.repositoryId, inputs })(write);
+            writeAdmitted = true;
+          },
           ...(standard ? { composeComments: briefComposer({ settings: policy.brief.settings, policyDocument: policy.document, policyName: policy.brief.policyName,
             inputs, provider: dependencies.briefProvider ?? null, links, observed }) } : {}) });
-        // Keep the engine's phase so a stale pre-write exit remains distinguishable from a later failure.
+        // Preserve the engine's diagnostics alongside the App's write evidence.
         if (!result.ok) throw Object.assign(appError(result.diagnostics[0]?.code ?? 'E_APP_POLICY_EXECUTION'), { diagnostics: result.diagnostics });
         return result.value;
       });
       applyObservations.push(...outcome.observations);
       return outcome;
     } catch (error) {
-      throw Object.assign(error, { observations: [...applyObservations, ...(Array.isArray(error?.observations) ? error.observations : [])] });
+      throw Object.assign(error, applyEvidence());
     }
   };
   const withdrawn = result => result.status !== 'verified' && result.diagnostics.some(diagnostic => diagnostic?.code === HISTORY_WITHDRAWN);
@@ -550,10 +557,10 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
     // inputs, which no longer read history: the basic report and current context still publish.
     inputs = await briefInputs(dependencies, envelope, target, client, policy);
     outcome = await apply();
-    if (withdrawn(outcome)) throw Object.assign(appError(HISTORY_WITHDRAWN), { diagnostics: outcome.diagnostics, observations: applyObservations });
+    if (withdrawn(outcome)) throw Object.assign(appError(HISTORY_WITHDRAWN), { diagnostics: outcome.diagnostics, ...applyEvidence() });
   }
   const identity = { ...provisionalIdentity, comparisonId: outcome.report.source.comparisonId, appId: Number(env.GITHUB_APP_ID) };
-  if (outcome.status !== 'verified') throw Object.assign(appError('E_EFFECT_INCOMPLETE'), { diagnostics: outcome.diagnostics, observations: applyObservations, repairIdentity: identity });
+  if (outcome.status !== 'verified') throw Object.assign(appError('E_EFFECT_INCOMPLETE'), { diagnostics: outcome.diagnostics, ...applyEvidence(), repairIdentity: identity });
   try { await atExecutionStage('E_CHECK_PUBLICATION', 'check-publication', () => upsertCheck(client, store, identity, outcome.report, outcome, renewLease)); }
   catch (error) { throw Object.assign(appError('E_CHECK_PUBLICATION'), { diagnostics: error.diagnostics, repairIdentity: identity }); }
   const history = await store.recordHistory(identity, historyProjection(outcome.report, outcome.observations));
@@ -584,7 +591,10 @@ async function runPullRequestDelivery(envelope, dependencies) {
     return { settled: true, state: 'complete' };
   } catch (error) {
     const disposition = failureDisposition(error), code = errorCode(error);
-    if (disposition === 'retry') { await store.retry(envelope, execution, code); return { settled: false, code }; }
+    if (disposition === 'retry') {
+      await store.retry(envelope, execution, code, repairProjection(error).projection);
+      return { settled: false, code };
+    }
     if (envelope.type !== 'brief-refresh') await collectAfterExecution(envelope, dependencies);
     const state = disposition === 'rejected' ? 'rejected' : 'repair';
     await store.finish(envelope, execution, state, { status: disposition, code,
