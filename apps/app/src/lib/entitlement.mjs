@@ -79,7 +79,7 @@ export function createEntitlement({ commercial, namespaceOf, repositoryIdentity,
       return source === 'commercial' ? 'Plans come from the Works commercial link.'
         : source === 'local-commercial-fixture' ? 'Plans come from a local stand-in for Works.'
         : source === 'local-fixture' ? 'Plans come from a local fixture.'
-        : 'No subscription source is connected; every namespace reads as Free.';
+        : 'Free is the default. A diffdevil grant can fund eligible repositories.';
     }
   };
 }
