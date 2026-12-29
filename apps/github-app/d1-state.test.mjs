@@ -5,11 +5,13 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
+import { GitHubClient } from '@wolfsblvt/diffdevil/github';
 import { createGitHubAppWorker } from './app.mjs';
-import { APP_QUEUE_KIND, APP_QUEUE_VERSION } from './contracts.mjs';
+import { APP_QUEUE_KIND, APP_QUEUE_VERSION, normalizeWebhookEvent } from './contracts.mjs';
 import { D1AppStore } from './storage.mjs';
 import { createAdmissionService } from './admission.mjs';
 import { DEFAULT_SIZE_POLICY, readConfigurationExport, resolveEffectivePolicy } from './configuration.mjs';
+import { FakeRepository } from './fake-repository.mjs';
 
 const migrations = ['0001_initial.sql', '0002_consent-provenance.sql', '0003_preserve-active-consent.sql', '0004_admission-settings.sql', '0005_offboarding-consent-tombstones.sql', '0006_user-authorization.sql', '0007_consent-actors.sql', '0008_history_analytics.sql', '0009_analytical_app.sql',
   '0010_commercial-links.sql', '0011_service-connection.sql', '0012_manage.sql', '0013_business.sql', '0014_operating-continuity.sql', '0015_participation.sql', '0016_shared_size_observations.sql', '0017_authorization-refresh.sql'];
@@ -108,6 +110,80 @@ test('the App preserves pre-effect evidence and earlier writes through a later s
     await run('partial-close-delivery', 'closed', 43);
     assert.equal((await fixture.database.prepare("SELECT state FROM repairs WHERE repair_id='delivery:partial-stale-delivery'").first()).state, 'open');
   } finally { await fixture.runtime.dispose(); }
+});
+
+test('a stale consent recompose keeps the first-pass label write actionable after PR closure', async () => {
+  const clock = { value: '2026-09-17T00:00:00.000Z' };
+  const { runtime, database, store } = await localStore(clock, ['recompose-attempt', 'pre-effect-attempt', 'closed-attempt']);
+  try {
+    await store.recordLifecycle({ installationId: 9, action: 'created', addedRepositories: [17], removedRepositories: [] });
+    await store.setRepositoryExecution(17, { enabled: true, origin: 'fixture' });
+    await store.setRepositoryConsent(17, { enabled: true, retentionDays: 30, origin: 'fixture' });
+    await store.setRepositoryConfiguration(17, { repository: {}, brief: { mode: 'standard' } }, 'fixture');
+    assert.equal((await store.historySettings(17)).enabled, true);
+
+    const repository = new FakeRepository();
+    const pull = repository.add(42);
+    let acquisitions = 0;
+    let moveBaseAfterAcquisition = 2;
+    const fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith('/pulls/42/files')) acquisitions++;
+      const response = await repository.fetch(input, init);
+      if (pathname.endsWith('/issues/42/labels') && init?.method === 'POST' && response.ok) {
+        await store.setRepositoryConsent(17, { enabled: false, origin: 'fixture' });
+      }
+      // Move the base after analysis reads its closing snapshot. The apply freshness check sees the next base.
+      if (acquisitions === moveBaseAfterAcquisition && pathname.endsWith('/pulls/42') && response.ok) {
+        pull.base = pull.base === 'c'.repeat(40) ? 'd'.repeat(40) : 'c'.repeat(40);
+        moveBaseAfterAcquisition = undefined;
+      }
+      return response;
+    };
+    const worker = createGitHubAppWorker({ store, now: () => clock.value,
+      clientFactory: async () => new GitHubClient({ fetch, readRetries: 0 }),
+      collectAnalytics: async () => ({ status: 'disabled' }) });
+    async function deliver(id, action) {
+      const payload = { action, installation: { id: 9 }, repository: { id: 17 }, pull_request: { number: 42 } };
+      const body = normalizeWebhookEvent('pull_request', payload, clock.value, id);
+      const calls = [];
+      await worker.queue({ messages: [{ id, body, ack() { calls.push('ack'); }, retry() { calls.push('retry'); } }] },
+        { GITHUB_APP_ID: '1', GITHUB_APP_BOT_LOGIN: pull.author.login });
+      assert.deepEqual(calls, ['ack']);
+    }
+    const repair = id => database.prepare('SELECT repair_kind, state, code, projection_json FROM repairs WHERE repair_id=?').bind(`delivery:${id}`).first();
+
+    await deliver('recompose', 'synchronize');
+    assert.equal(acquisitions, 2);
+    assert.ok(pull.labels.has('size/XS'));
+    assert.deepEqual(repository.owned(42), []);
+    const beforeClose = await repair('recompose');
+    assert.equal(beforeClose?.code, 'E_POLICY_STALE');
+    assert.equal(beforeClose.repair_kind, 'effect-reconciliation');
+    assert.equal(beforeClose.state, 'open');
+    const evidence = JSON.parse(beforeClose.projection_json);
+    assert.ok(evidence.diagnostics.some(({ code, phase }) => code === 'E_POLICY_STALE' && phase === 'plan'));
+    assert.equal(evidence.providerEffectState, undefined);
+    assert.ok(evidence.observations.some(observation => observation.kind === 'label.add' && observation.outcome === 'changed'
+      && observation.request === 'acknowledged' && observation.readback === 'verified'));
+
+    // The same freshness exit on the first pass is affirmative evidence when no write has run.
+    moveBaseAfterAcquisition = acquisitions + 1;
+    const writes = repository.writes().length;
+    await deliver('pre-effect', 'synchronize');
+    const preEffect = await repair('pre-effect');
+    assert.equal(preEffect?.state, 'open');
+    assert.equal(preEffect.code, 'E_POLICY_STALE');
+    assert.equal(JSON.parse(preEffect.projection_json).providerEffectState, 'not-started');
+    assert.equal(repository.writes().length, writes);
+
+    pull.state = 'closed';
+    await deliver('closed', 'closed');
+    assert.deepEqual(await database.prepare('SELECT state, code FROM deliveries WHERE delivery_id=?').bind('closed').first(),
+      { state: 'rejected', code: 'E_PULL_REQUEST_CLOSED' });
+    assert.deepEqual(await repair('recompose'), beforeClose);
+    assert.equal((await repair('pre-effect')).state, 'complete');
+  } finally { await runtime.dispose(); }
 });
 
 test('local D1 keeps execution fences, repair claims, expiry, offboarding, and portable state separate', async () => {

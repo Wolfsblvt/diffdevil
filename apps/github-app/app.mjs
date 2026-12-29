@@ -524,7 +524,7 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
   await atExecutionStage('E_APP_CHECK_REREQUEST', 'check-rerequest', () => assertRerequest(client, store, envelope, provisionalIdentity, Number(env.GITHUB_APP_ID)));
   let inputs = standard ? await briefInputs(dependencies, envelope, target, client, policy) : undefined;
   const observed = {};
-  const priorObservations = [];
+  const applyObservations = [];
   const apply = async () => {
     try {
       const outcome = await atExecutionStage('E_APP_POLICY_EXECUTION', 'policy-execution', async () => {
@@ -533,12 +533,14 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
           beforeWrite: async write => { await renewLease(); await historyPublicationGuard({ store, repositoryId: envelope.repositoryId, inputs })(write); },
           ...(standard ? { composeComments: briefComposer({ settings: policy.brief.settings, policyDocument: policy.document, policyName: policy.brief.policyName,
             inputs, provider: dependencies.briefProvider ?? null, links, observed }) } : {}) });
-        return unwrap(result);
+        // Keep the engine's phase so a stale pre-write exit remains distinguishable from a later failure.
+        if (!result.ok) throw Object.assign(appError(result.diagnostics[0]?.code ?? 'E_APP_POLICY_EXECUTION'), { diagnostics: result.diagnostics });
+        return result.value;
       });
-      priorObservations.push(...(outcome.observations ?? []));
+      applyObservations.push(...outcome.observations);
       return outcome;
     } catch (error) {
-      throw Object.assign(error, { observations: [...priorObservations, ...(Array.isArray(error?.observations) ? error.observations : [])] });
+      throw Object.assign(error, { observations: [...applyObservations, ...(Array.isArray(error?.observations) ? error.observations : [])] });
     }
   };
   const withdrawn = result => result.status !== 'verified' && result.diagnostics.some(diagnostic => diagnostic?.code === HISTORY_WITHDRAWN);
@@ -548,10 +550,10 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
     // inputs, which no longer read history: the basic report and current context still publish.
     inputs = await briefInputs(dependencies, envelope, target, client, policy);
     outcome = await apply();
-    if (withdrawn(outcome)) throw Object.assign(appError(HISTORY_WITHDRAWN), { diagnostics: outcome.diagnostics, observations: outcome.observations });
+    if (withdrawn(outcome)) throw Object.assign(appError(HISTORY_WITHDRAWN), { diagnostics: outcome.diagnostics, observations: applyObservations });
   }
   const identity = { ...provisionalIdentity, comparisonId: outcome.report.source.comparisonId, appId: Number(env.GITHUB_APP_ID) };
-  if (outcome.status !== 'verified') throw Object.assign(appError('E_EFFECT_INCOMPLETE'), { diagnostics: outcome.diagnostics, observations: outcome.observations, repairIdentity: identity });
+  if (outcome.status !== 'verified') throw Object.assign(appError('E_EFFECT_INCOMPLETE'), { diagnostics: outcome.diagnostics, observations: applyObservations, repairIdentity: identity });
   try { await atExecutionStage('E_CHECK_PUBLICATION', 'check-publication', () => upsertCheck(client, store, identity, outcome.report, outcome, renewLease)); }
   catch (error) { throw Object.assign(appError('E_CHECK_PUBLICATION'), { diagnostics: error.diagnostics, repairIdentity: identity }); }
   const history = await store.recordHistory(identity, historyProjection(outcome.report, outcome.observations));
