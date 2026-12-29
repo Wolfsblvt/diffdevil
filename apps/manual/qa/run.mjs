@@ -109,6 +109,12 @@ try {
   await expect(page.locator('[data-slw-group="Interfaces"] > details')).toHaveAttribute('open','');
   await page.goto(origins.docs+'/');
   await expect(page.locator('[data-slw-group="REFERENCE"] > details')).not.toHaveAttribute('open','');
+ const useSummary=page.locator('[data-slw-group="USE diffdevil"] > details > summary');
+ await expect(useSummary).toHaveText('USE diffdevil');
+ await expect(useSummary).toHaveCSS('text-transform','none');
+ const understandSummary=page.locator('[data-slw-group="How diffdevil reasons"] > details > summary');
+ await expect(understandSummary).toHaveAccessibleName('How diffdevil reasons');
+ await expect(understandSummary).toHaveCSS('text-transform','none');
  });
  await check('Five shared-package alerts and an open complete example render in the real article',async()=>{
   await page.goto(origins.docs+'/__qualification/reading/');

@@ -509,7 +509,7 @@ check('manual first-success route renders the complete size workflow', (await pa
 check('manual provenance names canonical source rather than a retired guide', (await page.locator('.docs-provenance').innerText()).includes('docs/manual/start/label-pull-requests.md'));
 check('manual uses the global search before navigation', (await page.locator('[data-search-open]').count())===1 && (await page.locator('site-search').count())===0 && (await shellOf()).order.startsWith('search-trigger primary-nav'));
 const manualGroups=await page.locator('[data-slw-group]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-slw-group')));
-check('manual sidebar has the accepted six groups and a named navigation landmark', await page.locator('nav[aria-label="Manual navigation"]').count()===1 && ['START','USE DIFFDEVIL','WRITE POLICY','UNDERSTAND','REFERENCE','HELP'].every(label=>manualGroups.includes(label)),manualGroups.join(' | '));
+check('manual sidebar keeps its six groups and renders the product name lowercase', await page.locator('nav[aria-label="Manual navigation"]').count()===1 && ['START','USE diffdevil','WRITE POLICY','UNDERSTAND','REFERENCE','HELP'].every(label=>manualGroups.includes(label)),manualGroups.join(' | '));
 await shot('docs');
 await go(pageUrl('changed-lines-and-raw-churn'));
 const examples=await page.locator('.sl-markdown-content a[href*="/playground/?example="]').evaluateAll(links=>links.map(link=>link.href));
