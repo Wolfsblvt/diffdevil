@@ -19,6 +19,40 @@ function analyticalExpiry(now, retentionDays, restored) {
   if (restored !== null && (typeof restored !== 'string' || !Number.isFinite(Date.parse(restored)) || new Date(restored).toISOString() !== restored)) throw new TypeError('Invalid analytical retention boundary.');
   return selected === null ? restored : restored === null ? selected : selected < restored ? selected : restored;
 }
+function parseEvidence(json) {
+  try {
+    return JSON.parse(json);
+  } catch { return null; }
+}
+function hasNoProviderEffect(projection) {
+  if (projection?.deliveryNoEffect === false) return false;
+  const observations = projection?.observations;
+  const noWrites = Array.isArray(observations) && observations.every(row => row?.request === 'not-needed' && row?.readback === 'verified');
+  if (projection?.providerEffectState === 'not-started') return observations === undefined || noWrites;
+  return noWrites && observations.length > 0;
+}
+function hasCompleteNoEffectEvidence(projection) {
+  return hasNoProviderEffect(projection)
+    && (projection?.deliveryNoEffect === true || projection?.providerEffectState === 'not-started');
+}
+function priorDeliveryEffects(row) {
+  if (row.fence === 1) return undefined;
+  const saved = parseEvidence(row.retry_effects_json);
+  // An expired lease or an older delivery can have attempts with no evidence. Keep any observations that did survive.
+  return { noEffect: saved?.fence === row.fence - 1 && saved.noEffect === true && Array.isArray(saved.observations),
+    observations: Array.isArray(saved?.observations) ? saved.observations : [] };
+}
+function repairWithPriorEffects(repair, prior) {
+  const deliveryNoEffect = (!prior || prior.noEffect) && hasNoProviderEffect(repair?.projection);
+  const { providerEffectState, ...projection } = repair?.projection ?? {};
+  const kind = repair?.kind ?? 'execution';
+  const observations = [...(prior?.observations ?? []), ...(projection.observations ?? [])];
+  return { ...repair, kind: prior && kind === 'execution' && !prior.noEffect ? 'effect-reconciliation' : kind,
+    projection: { ...projection,
+      ...(prior || deliveryNoEffect ? { deliveryNoEffect } : {}),
+      ...(prior || Array.isArray(projection.observations) ? { observations } : {}),
+      ...(deliveryNoEffect && providerEffectState ? { providerEffectState } : {}) } };
+}
 
 /** D1 is the authority for delivery ownership. Every provider-capable path carries an attempt and fencing token. */
 export class D1AppStore {
@@ -54,8 +88,11 @@ export class D1AppStore {
       ON CONFLICT(delivery_id) DO UPDATE SET state='active', lease_until=excluded.lease_until, attempt_id=excluded.attempt_id, fence=deliveries.fence + 1, code=NULL
       WHERE deliveries.state IN ('active', 'retryable') AND deliveries.lease_until <= ?`, envelope.deliveryId, envelope.installationId,
     envelope.repositoryId ?? null, envelope.pullRequest ?? null, until, attemptId, now, now).run();
-    const row = await this.statement('SELECT state, attempt_id, fence FROM deliveries WHERE delivery_id=?', envelope.deliveryId).first();
-    if (row?.attempt_id === attemptId && Number.isSafeInteger(row.fence)) return { kind: 'claimed', attemptId, fence: row.fence };
+    const row = await this.statement('SELECT state, attempt_id, fence, retry_effects_json FROM deliveries WHERE delivery_id=?', envelope.deliveryId).first();
+    if (row?.attempt_id === attemptId && Number.isSafeInteger(row.fence)) {
+      const priorEffects = priorDeliveryEffects(row);
+      return { kind: 'claimed', attemptId, fence: row.fence, ...(priorEffects ? { priorEffects } : {}) };
+    }
     await this.statement('UPDATE deliveries SET duplicate_count=duplicate_count+1 WHERE delivery_id=?', envelope.deliveryId).run();
     return ['complete', 'rejected', 'terminal', 'repair'].includes(row?.state) ? { kind: 'duplicate' } : { kind: 'active' };
   }
@@ -90,24 +127,47 @@ export class D1AppStore {
   async finish(envelope, lease, state, result = {}) {
     await this.assertLease(envelope, lease);
     const now = this.now();
+    const supersededRepairs = (state === 'rejected' || state === 'complete') && result.trustedPullRequestState === 'closed'
+      ? await this.noEffectExecutionRepairs(envelope)
+      : [];
+    const repair = state === 'repair' ? repairWithPriorEffects(result.repair, lease.priorEffects) : undefined;
     const completed = await this.statement(`UPDATE deliveries SET state=?, completed_at=?, lease_until=NULL, code=?
       WHERE delivery_id=? AND attempt_id=? AND fence=? AND state='active' AND lease_until > ?`, state, now, result.code ?? result.status ?? state, envelope.deliveryId, lease.attemptId, lease.fence, now).run();
     if ((completed.meta?.changes ?? 0) !== 1) throw Object.assign(new Error('Delivery ownership was lost before completion.'), { code: 'E_LEASE_LOST' });
     await this.database.batch([
       this.statement('DELETE FROM execution_leases WHERE repository_id=? AND pull_request=? AND delivery_id=? AND attempt_id=? AND fence=?', envelope.repositoryId, envelope.pullRequest, envelope.deliveryId, lease.attemptId, lease.executionFence),
       this.statement("UPDATE execution_attempts SET completed_at=?, state=?, code=? WHERE attempt_id=? AND state='active'", now, state, result.code ?? result.status ?? state, lease.attemptId),
-      this.statement('INSERT INTO operational_results (delivery_id, policy_id, comparison_id, status, effect_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', envelope.deliveryId, result.policyId ?? result.repair?.identity?.policyId ?? null, result.comparisonId ?? result.repair?.identity?.comparisonId ?? null, result.status ?? state, result.effectCount ?? 0, now),
+      this.statement('INSERT INTO operational_results (delivery_id, policy_id, comparison_id, status, effect_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', envelope.deliveryId, result.policyId ?? repair?.identity?.policyId ?? null, result.comparisonId ?? repair?.identity?.comparisonId ?? null, result.status ?? state, result.effectCount ?? 0, now),
+      ...supersededRepairs.map(repairId => this.statement("UPDATE repairs SET state='complete', completed_at=? WHERE repair_id=? AND repair_kind IN ('execution', 'effect-reconciliation') AND state='open'", now, repairId)),
       ...(state === 'repair' ? [this.statement(`INSERT INTO repairs (repair_id, repair_kind, repository_id, pull_request, base_sha, head_sha, policy_id, comparison_id, projection_json, state, code, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) ON CONFLICT(repair_id) DO UPDATE SET repair_kind=excluded.repair_kind, repository_id=excluded.repository_id, pull_request=excluded.pull_request, base_sha=excluded.base_sha, head_sha=excluded.head_sha, policy_id=excluded.policy_id, comparison_id=excluded.comparison_id, projection_json=excluded.projection_json, state='open', code=excluded.code, created_at=excluded.created_at`, `delivery:${envelope.deliveryId}`, result.repair?.kind ?? 'execution', envelope.repositoryId, result.repair?.identity?.pullRequest ?? envelope.pullRequest ?? null, result.repair?.identity?.base ?? null, result.repair?.identity?.head ?? null, result.repair?.identity?.policyId ?? null, result.repair?.identity?.comparisonId ?? null, JSON.stringify(result.repair?.projection ?? {}), result.code ?? 'E_APP_EXECUTION', now)] : [])
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) ON CONFLICT(repair_id) DO UPDATE SET repair_kind=excluded.repair_kind, repository_id=excluded.repository_id, pull_request=excluded.pull_request, base_sha=excluded.base_sha, head_sha=excluded.head_sha, policy_id=excluded.policy_id, comparison_id=excluded.comparison_id, projection_json=excluded.projection_json, state='open', code=excluded.code, created_at=excluded.created_at`, `delivery:${envelope.deliveryId}`, repair?.kind ?? 'execution', envelope.repositoryId, repair?.identity?.pullRequest ?? envelope.pullRequest ?? null, repair?.identity?.base ?? null, repair?.identity?.head ?? null, repair?.identity?.policyId ?? null, repair?.identity?.comparisonId ?? null, JSON.stringify(repair?.projection ?? {}), result.code ?? 'E_APP_EXECUTION', now)] : [])
     ]);
   }
 
+  /** Find this PR's execution repairs with affirmative pre-effect or complete no-write evidence. */
+  async noEffectExecutionRepairs(envelope) {
+    const rows = await this.statement("SELECT repair_id, projection_json FROM repairs WHERE repository_id=? AND pull_request=? AND repair_kind IN ('execution', 'effect-reconciliation') AND state='open'", envelope.repositoryId, envelope.pullRequest).all();
+    const repairIds = [];
+    for (const row of rows.results ?? []) {
+      if (!hasCompleteNoEffectEvidence(parseEvidence(row.projection_json)) || !row.repair_id.startsWith('delivery:')) continue;
+      const deliveryId = row.repair_id.slice('delivery:'.length);
+      const outcome = await this.statement(`SELECT o.status, o.effect_count, d.fence, d.retry_effects_json FROM operational_results o
+        JOIN deliveries d ON d.delivery_id=o.delivery_id WHERE o.delivery_id=?`, deliveryId).first();
+      if (outcome?.status === 'repair' && outcome.effect_count === 0 && priorDeliveryEffects(outcome)?.noEffect !== false) repairIds.push(row.repair_id);
+    }
+    return repairIds;
+  }
+
   /** A retryable delivery releases this attempt; a later Queue attempt must acquire a higher fence. */
-  async retry(envelope, lease, code) {
+  async retry(envelope, lease, code, projection) {
     await this.assertLease(envelope, lease);
     const now = this.now();
-    const result = await this.statement(`UPDATE deliveries SET state='retryable', lease_until=?, code=?
-      WHERE delivery_id=? AND attempt_id=? AND fence=? AND state='active' AND lease_until > ?`, now, code, envelope.deliveryId, lease.attemptId, lease.fence, now).run();
+    const prior = lease.priorEffects;
+    const evidence = { fence: lease.fence, noEffect: prior?.noEffect !== false && hasNoProviderEffect(projection),
+      observations: [...(prior?.observations ?? []), ...(projection?.observations ?? [])] };
+    const result = await this.statement(`UPDATE deliveries SET state='retryable', lease_until=?, code=?, retry_effects_json=?
+      WHERE delivery_id=? AND attempt_id=? AND fence=? AND state='active' AND lease_until > ?`, now, code, JSON.stringify(evidence),
+    envelope.deliveryId, lease.attemptId, lease.fence, now).run();
     if ((result.meta?.changes ?? 0) !== 1) throw Object.assign(new Error('Delivery ownership was lost before retry.'), { code: 'E_LEASE_LOST' });
     await this.statement('DELETE FROM execution_leases WHERE repository_id=? AND pull_request=? AND delivery_id=? AND attempt_id=? AND fence=?', envelope.repositoryId, envelope.pullRequest, envelope.deliveryId, lease.attemptId, lease.executionFence).run();
     await this.statement("UPDATE execution_attempts SET completed_at=?, state='retryable', code=? WHERE attempt_id=? AND state='active'", now, code, lease.attemptId).run();

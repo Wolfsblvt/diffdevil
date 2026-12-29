@@ -187,7 +187,7 @@ test('trusted report replay avoids reacquisition but still checks fresh head and
   assert.equal(result.status, 'verified'); assert.equal(fake.calls.some(c => c.path.endsWith('/files')), false);
   fake.head = 'e'.repeat(40); fake.calls.length = 0;
   const stale = await apply(fake, compiled, { inputReport: report, trustReport: true });
-  assert.equal(stale.ok, false); assert.equal(stale.diagnostics[0].code, 'E_PLAN_STALE'); assert.equal(fake.writes().length, 0);
+  assert.equal(stale.ok, false); assert.equal(stale.diagnostics[0].code, 'E_PLAN_STALE'); assert.equal(stale.diagnostics[0].phase, 'apply'); assert.equal(fake.writes().length, 0);
 });
 test('untrusted report input is reacquired and a transported altered plan cannot supply extra effects', async () => {
   const fake = new FakeGitHub(), compiled = policy({ version: 1 });

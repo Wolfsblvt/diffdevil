@@ -85,6 +85,7 @@ test('a new head refreshes the same owned comment; a closed PR receives no furth
   const writes = fake.writes().length;
   const calls = await deliver(fake, standard, { action: 'closed', delivery: 'delivery-3' });
   assert.equal(fake.writes().length, writes); assert.equal(calls.find(row => row[0] === 'finish')[1], 'rejected');
+  assert.equal(calls.find(row => row[0] === 'finish')[2].trustedPullRequestState, 'closed', 'the fresh provider snapshot reaches durable repair settlement');
 });
 
 test('repository-authored comment wording keeps the advanced route; the standard brief never overwrites it', async () => {
