@@ -77,7 +77,7 @@ function repairProjection(error) {
     : undefined;
   // Any attempted provider write makes this an effect reconciliation: its acknowledgement and readback must be re-read.
   const attempted = observations.some(value => value.request !== 'not-needed');
-  const preEffectExit = diagnostics.some(diagnostic => diagnostic.phase === 'plan' && ['E_PLAN_STALE', 'E_POLICY_STALE'].includes(diagnostic.code));
+  const preEffectExit = !attempted && diagnostics.some(diagnostic => diagnostic.phase === 'plan' && ['E_PLAN_STALE', 'E_POLICY_STALE'].includes(diagnostic.code));
   return { kind: errorCode(error) === 'E_CHECK_PUBLICATION' ? 'check-publication' : errorCode(error) === 'E_EFFECT_INCOMPLETE' || attempted ? 'effect-reconciliation' : 'execution', identity, projection: { code: stable(errorCode(error), 'E_APP_EXECUTION'), diagnostics, observations, ...(preEffectExit ? { providerEffectState: 'not-started' } : {}) } };
 }
 
@@ -524,11 +524,23 @@ export async function executeDelivery(envelope, deliveryId, dependencies) {
   await atExecutionStage('E_APP_CHECK_REREQUEST', 'check-rerequest', () => assertRerequest(client, store, envelope, provisionalIdentity, Number(env.GITHUB_APP_ID)));
   let inputs = standard ? await briefInputs(dependencies, envelope, target, client, policy) : undefined;
   const observed = {};
-  const apply = () => atExecutionStage('E_APP_POLICY_EXECUTION', 'policy-execution', async () => unwrap(await applyGitHubPolicy(client, target, policy.policy, { definitions: 'ensure', commentAuthor: author, occasionId: deliveryId, expectedPolicyBase: policy.expectedPolicyBase,
-    // The lease is renewed before every write; the brief's write also re-asserts the history consent its body relied on.
-    beforeWrite: async write => { await renewLease(); await historyPublicationGuard({ store, repositoryId: envelope.repositoryId, inputs })(write); },
-    ...(standard ? { composeComments: briefComposer({ settings: policy.brief.settings, policyDocument: policy.document, policyName: policy.brief.policyName,
-      inputs, provider: dependencies.briefProvider ?? null, links, observed }) } : {}) })));
+  const priorObservations = [];
+  const apply = async () => {
+    try {
+      const outcome = await atExecutionStage('E_APP_POLICY_EXECUTION', 'policy-execution', async () => {
+        const result = await applyGitHubPolicy(client, target, policy.policy, { definitions: 'ensure', commentAuthor: author, occasionId: deliveryId, expectedPolicyBase: policy.expectedPolicyBase,
+          // The lease is renewed before every write; the brief's write also re-asserts the history consent its body relied on.
+          beforeWrite: async write => { await renewLease(); await historyPublicationGuard({ store, repositoryId: envelope.repositoryId, inputs })(write); },
+          ...(standard ? { composeComments: briefComposer({ settings: policy.brief.settings, policyDocument: policy.document, policyName: policy.brief.policyName,
+            inputs, provider: dependencies.briefProvider ?? null, links, observed }) } : {}) });
+        return unwrap(result);
+      });
+      priorObservations.push(...(outcome.observations ?? []));
+      return outcome;
+    } catch (error) {
+      throw Object.assign(error, { observations: [...priorObservations, ...(Array.isArray(error?.observations) ? error.observations : [])] });
+    }
+  };
   const withdrawn = result => result.status !== 'verified' && result.diagnostics.some(diagnostic => diagnostic?.code === HISTORY_WITHDRAWN);
   let outcome = await apply();
   if (withdrawn(outcome)) {

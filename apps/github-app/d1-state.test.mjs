@@ -83,16 +83,17 @@ test('a trusted closed PR settles only its durable no-effect execution repairs',
   } finally { await fixture.runtime.dispose(); }
 });
 
-test('the App persists pre-effect freshness evidence before a later close settles the repair', async () => {
+test('the App preserves pre-effect evidence and earlier writes through a later stale exit', async () => {
   const clock = { value: '2026-09-17T00:00:00.000Z' };
   const fixture = await localStore(clock, ['stale-attempt', 'close-attempt']);
   try {
     const worker = createGitHubAppWorker({ store: fixture.store, async execute(envelope) {
       if (envelope.action === 'closed') throw Object.assign(new Error('closed'), { code: 'E_PULL_REQUEST_CLOSED', trustedPullRequestState: 'closed' });
-      throw Object.assign(new Error('stale base'), { code: 'E_POLICY_STALE', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'plan' }] });
+      throw Object.assign(new Error('stale base'), { code: 'E_POLICY_STALE', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'plan' }],
+        ...(envelope.pullRequest === 43 ? { observations: [{ kind: 'label.add', outcome: 'changed', request: 'accepted', readback: 'verified' }] } : {}) });
     } });
-    async function run(deliveryId, action) {
-      const body = { kind: APP_QUEUE_KIND, version: APP_QUEUE_VERSION, type: 'pull-request', event: 'pull_request', action, installationId: 9, repositoryId: 17, pullRequest: 42, deliveryId, receivedAt: clock.value };
+    async function run(deliveryId, action, pullRequest = 42) {
+      const body = { kind: APP_QUEUE_KIND, version: APP_QUEUE_VERSION, type: 'pull-request', event: 'pull_request', action, installationId: 9, repositoryId: 17, pullRequest, deliveryId, receivedAt: clock.value };
       await worker.queue({ messages: [{ id: deliveryId, body, ack() {}, retry() {} }] }, {});
     }
     await run('stale-delivery', 'synchronize');
@@ -100,6 +101,12 @@ test('the App persists pre-effect freshness evidence before a later close settle
     assert.equal(JSON.parse(projectionJson).providerEffectState, 'not-started');
     await run('closed-delivery', 'closed');
     assert.equal((await fixture.database.prepare("SELECT state FROM repairs WHERE repair_id='delivery:stale-delivery'").first()).state, 'complete');
+    await run('partial-stale-delivery', 'synchronize', 43);
+    const partial = JSON.parse((await fixture.database.prepare("SELECT projection_json FROM repairs WHERE repair_id='delivery:partial-stale-delivery'").first()).projection_json);
+    assert.equal(partial.providerEffectState, undefined, 'an earlier provider write prevents the later pre-effect exit from claiming the whole delivery had no effects');
+    assert.deepEqual(partial.observations, [{ kind: 'label.add', outcome: 'changed', request: 'accepted', readback: 'verified' }]);
+    await run('partial-close-delivery', 'closed', 43);
+    assert.equal((await fixture.database.prepare("SELECT state FROM repairs WHERE repair_id='delivery:partial-stale-delivery'").first()).state, 'open');
   } finally { await fixture.runtime.dispose(); }
 });
 
