@@ -16,8 +16,25 @@ function announce(message: string): void {
   if (live) live.textContent = message;
 }
 
+// A background read must leave the current view in place. Offer the same
+// sign-in page as a refused document, at the control that would retry the read.
+const recoveryPath = '/sign-in?reason=E_AUTH_REFRESH_INTERRUPTED';
+
+function showSignIn(control: HTMLButtonElement, status: Element | null, restoreFocus: boolean): void {
+  const link = document.createElement('a');
+  link.className = control.className;
+  link.href = recoveryPath;
+  link.textContent = 'Sign in again';
+  if (status) status.textContent = 'We couldn’t confirm renewed GitHub access.';
+  control.replaceWith(link);
+  if (restoreFocus) link.focus({ preventScroll: true });
+}
+
 async function fragment(url: string, part: 'navigation' | 'notifications' | 'enrichment', signal?: AbortSignal): Promise<Document> {
   const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': part }, signal });
+  if (response.redirected && response.url === new URL(recoveryPath, location.origin).href) {
+    throw new Error('E_AUTH_REFRESH_INTERRUPTED');
+  }
   if ((!response.ok && response.status !== 404) || response.redirected) throw new Error('E_ANALYTICAL_READ');
   return new DOMParser().parseFromString(await response.text(), 'text/html');
 }
@@ -61,9 +78,13 @@ export function loadAnalyticalDocument(): void {
       document.querySelector('[data-nav]')?.replaceWith(nav);
       document.dispatchEvent(new CustomEvent('diffdevil:page'));
       restoreNavigation();
-    } catch {
+    } catch (error) {
       if (!current()) return;
       const message = document.querySelector('[data-navigation-status]');
+      if (control && error instanceof Error && error.message === 'E_AUTH_REFRESH_INTERRUPTED') {
+        showSignIn(control, message, retryFocused && document.activeElement === document.body);
+        return;
+      }
       if (message) message.textContent = 'Repositories could not load. Navigation is still available.';
       if (control) control.hidden = false;
     }
@@ -154,8 +175,9 @@ async function enrich(reason = 'enrichment'): Promise<void> {
     }
     announce('File history loaded.');
     document.dispatchEvent(new CustomEvent('diffdevil:page'));
-  } catch {
+  } catch (error) {
     if (controller.signal.aborted || acquisitionKey(location.href) !== acquisitionKey(url) || !slots.some(slot => slot.isConnected)) return;
+    const interrupted = error instanceof Error && error.message === 'E_AUTH_REFRESH_INTERRUPTED';
     for (const slot of slots) {
       if (!slot.isConnected) continue;
       slot.setAttribute('aria-busy', 'false');
@@ -170,6 +192,10 @@ async function enrich(reason = 'enrichment'): Promise<void> {
         for (const previous of [...slot.children].slice(1)) previous.remove();
       }
       if (retry) {
+        if (interrupted) {
+          showSignIn(retry, status, focused === retry || Boolean(focused && !focused.isConnected));
+          continue;
+        }
         retry.hidden = false;
         if (focused && !focused.isConnected) retry.focus({ preventScroll: true });
         retry.onclick = () => {
@@ -178,7 +204,7 @@ async function enrich(reason = 'enrichment'): Promise<void> {
         };
       }
     }
-    announce('File history could not load. The other panels remain available.');
+    announce(interrupted ? 'We couldn’t confirm renewed GitHub access. Sign in again to continue.' : 'File history could not load. The other panels remain available.');
   }
 }
 

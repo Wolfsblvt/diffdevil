@@ -63,6 +63,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
     const opened = await openSession(context.request, runtime);
     if ('refusal' in opened) {
+      if (opened.refusal === 'E_AUTH_REFRESH_PENDING') return new Response('GitHub access is still being renewed. Try again shortly.', { status: 503, headers: pageHeaders(runtime) });
       if (analytical && opened.refusal === 'E_AUTHORIZATION_UNAVAILABLE') return new Response('Current authorization could not be established. Retry this view.', { status: 503, headers: pageHeaders(runtime) });
       return context.redirect(`/sign-in?reason=${encodeURIComponent(opened.refusal)}`, 303);
     }

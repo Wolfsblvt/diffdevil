@@ -549,13 +549,13 @@ async function qualifyCloud(label, selector) {
   check(`${label}: returning from the ranked list completes the visible cloud draw`, cloud.listHidden && cloud.stageVisible && cloud.words > 0 && !cloud.busy, JSON.stringify(cloud));
 }
 
-async function signIn({ entry } = {}) {
+async function signIn({ entry, recovery = false } = {}) {
   // The App redirects to GitHub; the fixture answers GitHub's part, so the callback is reached directly with the state and cookie the App issued.
   let started;
-  if (entry) {
-    await go(entry);
-    const primary = page.getByRole('link', { name: 'Sign in with GitHub', exact: true });
-    check('the ordinary public root starts OAuth directly without a second sign-in page', await primary.getAttribute('href') === '/auth/start');
+  if (entry || recovery) {
+    if (entry) await go(entry);
+    const primary = page.getByRole('link', { name: recovery ? 'Continue with GitHub' : 'Sign in with GitHub', exact: true });
+    check(recovery ? 'the recovery page starts a fresh GitHub sign-in' : 'the ordinary public root starts OAuth directly without a second sign-in page', await primary.getAttribute('href') === '/auth/start');
     // Capture the real App response and cookie from an ordinary click. Stop at the
     // external provider boundary; the existing fixture callback below supplies GitHub's part.
     await page.route(`${ORIGIN}/auth/start`, async route => {
@@ -570,6 +570,57 @@ async function signIn({ entry } = {}) {
   await go(`/auth/callback?state=${state}&code=${CODE}`);
   try { await page.waitForURL(url => new URL(url).pathname === '/', { timeout: 15_000 }); } catch { /* reported by the check below */ }
   check('callback continues into a session and lands on the overview', new URL(page.url()).pathname === '/', `${page.url()} :: ${(await page.evaluate(() => document.body.innerText)).replace(/\s+/gu, ' ').slice(0, 300)}`);
+}
+
+async function interruptedRenewalJourney() {
+  // Simulate a worker disappearing after claiming the one-use renewal. Keep
+  // the existing browser cookie and the sealed grant in this disposable D1.
+  await stopWorker();
+  executeLocal("UPDATE user_authorizations SET refresh_claim='2026-01-01T00:00:00.000Z/fixture' WHERE user_id=123", STATE);
+  await startWorker(ENTITLEMENT_FIXTURE);
+  const reason = '/sign-in?reason=E_AUTH_REFRESH_INTERRUPTED';
+  const calls = github.calls.length;
+  const files = `${ORIGIN}/files`;
+  // Let the repository list answer first so a document redirect cannot hide its recovery control.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const holdPage = async route => {
+    if (route.request().headers()['x-diffdevil-render'] === 'page') await held;
+    await route.continue();
+  };
+  await page.route(files, holdPage);
+  try {
+    await page.goto(files, { waitUntil: 'domcontentloaded' });
+    const link = page.locator('[data-nav]').getByRole('link', { name: 'Sign in again' });
+    await link.waitFor();
+    check('the repository list offers sign-in while Files is still loading', await link.getAttribute('href') === reason
+      && !await page.locator('[data-navigation-retry]').isVisible() && await overflow() <= 0);
+    await shot('renewal-repositories');
+    release();
+    await page.waitForURL(ORIGIN + reason);
+  } finally {
+    release();
+    await page.unroute(files, holdPage);
+  }
+  for (const path of ['/files', '/prs']) {
+    if (path === '/prs') {
+      await page.goto(ORIGIN + path, { waitUntil: 'domcontentloaded' });
+      await page.waitForURL(ORIGIN + reason);
+    }
+    check(`${path} explains the interrupted renewal and offers sign-in instead of data retry`,
+      await page.getByRole('alert').isVisible() && await page.getByRole('link', { name: 'Continue with GitHub' }).isVisible()
+      && !await page.getByRole('button', { name: /Retry/u }).count() && await overflow() <= 0);
+  }
+  await shot('renewal-sign-in');
+  check('stranded reads make no GitHub request', github.calls.length === calls);
+  await signIn({ recovery: true });
+  for (const path of ['/files', '/prs']) {
+    await go(path);
+    await settled();
+    check(`${path} and the repository list recover after sign-in`, new URL(page.url()).pathname === path
+      && await page.locator('[data-nav-repo="parser-guild/parser-lab"]').isVisible()
+      && !await page.locator('[data-analytical-loading], [data-load-error]').count());
+  }
 }
 
 async function qualifyRollingOverviewPopulations() {
@@ -1030,6 +1081,7 @@ try {
     await loadingJourney(ctx);
     await scopeUnavailableJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE); } });
     if (edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs')) await fileReadJourney({ ...ctx, scale: LOADING_SCALE });
+    await interruptedRenewalJourney();
   } else if (ADMISSION_ONLY) {
     await startWorker(ENTITLEMENT_FIXTURE);
     await signIn();

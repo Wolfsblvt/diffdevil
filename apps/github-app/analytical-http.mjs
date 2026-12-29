@@ -23,9 +23,10 @@ export async function analyticalHttp(request, authorization) {
     const result = await authorization.analyticalQuery({ session, query });
     return new Response(JSON.stringify(result.body), { headers: { ...headers, ...result.headers } });
   } catch (error) {
-    const known = new Set(['E_APP_DATA_QUERY', 'E_APP_DATA_TIME', 'E_APP_DATA_ORIGIN', 'E_APP_DATA_UNAUTHORIZED', 'E_APP_DATA_NOT_FOUND', 'E_SESSION_UNAVAILABLE', 'E_AUTHORIZATION_UNAVAILABLE']);
+    const signIn = ['E_SESSION_UNAVAILABLE', 'E_AUTHORIZATION_UNAVAILABLE', 'E_AUTH_REFRESH_INTERRUPTED'];
+    const known = new Set(['E_APP_DATA_QUERY', 'E_APP_DATA_TIME', 'E_APP_DATA_ORIGIN', 'E_APP_DATA_UNAUTHORIZED', 'E_APP_DATA_NOT_FOUND', 'E_AUTH_REFRESH_PENDING', ...signIn]);
     const code = error instanceof SyntaxError ? 'E_APP_DATA_QUERY' : known.has(error?.code) ? error.code : 'E_APP_DATA_UNAVAILABLE';
-    const status = code === 'E_APP_DATA_NOT_FOUND' ? 404 : ['E_SESSION_UNAVAILABLE', 'E_AUTHORIZATION_UNAVAILABLE'].includes(code) ? 401
+    const status = code === 'E_APP_DATA_NOT_FOUND' ? 404 : signIn.includes(code) ? 401
       : ['E_APP_DATA_UNAUTHORIZED', 'E_APP_DATA_ORIGIN'].includes(code) ? 403 : ['E_APP_DATA_QUERY', 'E_APP_DATA_TIME'].includes(code) ? 400 : 503;
     return new Response(JSON.stringify({ code }), { status, headers });
   }

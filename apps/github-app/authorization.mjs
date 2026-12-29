@@ -3,6 +3,9 @@
 const encoder = new TextEncoder();
 const STATE_MS = 10 * 60_000;
 const ARTIFACT_MS = 2 * 60_000;
+// This bounds how long readers suggest waiting. Only a verified replacement
+// or revocation clears a claim, even when the worker that made it disappears.
+const REFRESH_RECOVERY_MS = 60_000;
 const SESSION_COOKIE_NAME = '__Host-diffdevil-session';
 const OAUTH_COOKIE_NAME = '__Host-diffdevil-oauth';
 const opaquePattern = /^[A-Za-z0-9_-]{43}$/u;
@@ -64,7 +67,15 @@ export function createAuthorizationService({ store, admission, history, analytic
       if (row.refresh_claim) {
         // Other isolates consume the committed winner. A lost response/worker may
         // have spent the one-use token; never take over by timeout and spend it again.
-        if (Date.now() >= waitUntil) throw refusal('E_AUTHORIZATION_UNAVAILABLE');
+        if (row.refresh_claim === 'interrupted') throw refusal('E_AUTH_REFRESH_INTERRUPTED');
+        const [startedAt, nonce] = row.refresh_claim.split('/');
+        const started = nonce ? Date.parse(startedAt) : NaN;
+        if (Date.parse(now()) - started >= REFRESH_RECOVERY_MS) throw refusal('E_AUTH_REFRESH_INTERRUPTED');
+        if (Date.now() >= waitUntil) {
+          // A legacy opaque claim has no age. Give its owner the original wait
+          // window, then offer a fresh sign-in rather than an endless data retry.
+          throw refusal(Number.isFinite(started) ? 'E_AUTH_REFRESH_PENDING' : 'E_AUTH_REFRESH_INTERRUPTED');
+        }
         await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, waitUntil - Date.now())));
         waitMs = Math.min(waitMs * 2, 500);
         attempt--;
@@ -77,16 +88,16 @@ export function createAuthorizationService({ store, admission, history, analytic
         material = await protector.open(row.protected_material);
         if (!material) throw refusal('E_AUTHORIZATION_UNAVAILABLE');
         const result = await provider.verifyUserAuthorization({ userId, material, claimRefresh: async () => {
-          const claim = opaqueValue();
-          if (!await store.claimAuthorizationRefresh(userId, row.protected_material, claim)) throw refusal('E_AUTH_REFRESH_PENDING');
-          refreshClaim = claim;
+          refreshClaim = `${now()}/${opaqueValue()}`;
+          if (!await store.claimAuthorizationRefresh(userId, row.protected_material, refreshClaim)) throw refusal('E_AUTH_REFRESH_PENDING');
         } });
         // Only an explicit invalid answer retires the grant. Missing answers, exceptions and
         // transient/rate-limit failures withhold this use without manufacturing revocation.
         if (result?.valid === false) {
           await store.revokeAuthorization(userId, { expectedMaterial: row.protected_material, expectedRefreshClaim: refreshClaim });
+          refreshClaim = null;
           const latest = await store.authorization(userId);
-          if (latest && !latest.revoked_at && (latest.protected_material !== row.protected_material || latest.refresh_claim !== refreshClaim)) continue;
+          if (latest && !latest.revoked_at && (latest.protected_material !== row.protected_material || latest.refresh_claim)) continue;
           throw refusal('E_AUTHORIZATION_UNAVAILABLE');
         }
         if (result?.valid !== true) throw refusal('E_AUTHORIZATION_UNAVAILABLE');
@@ -98,6 +109,13 @@ export function createAuthorizationService({ store, admission, history, analytic
         }
       } catch (error) {
         if (error?.code === 'E_AUTH_REFRESH_PENDING') { attempt--; continue; }
+        if (refreshClaim) {
+          // An ambiguous write may already have committed, or a fresh sign-in
+          // may have won. Only mark the exact outstanding reservation.
+          const interrupted = await store.interruptAuthorizationRefresh(userId, row.protected_material, refreshClaim);
+          if (!interrupted) continue;
+          throw refusal('E_AUTH_REFRESH_INTERRUPTED');
+        }
         throw refusal('E_AUTHORIZATION_UNAVAILABLE');
       }
       const current = await store.authorization(userId);

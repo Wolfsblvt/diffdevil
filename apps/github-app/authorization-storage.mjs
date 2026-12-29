@@ -58,6 +58,14 @@ export class D1AuthorizationStore {
     return (result.meta?.changes ?? 0) === 1;
   }
 
+  /** Keep the one-use fence closed and let other readers stop waiting for this worker. */
+  async interruptAuthorizationRefresh(userId, previousMaterial, claim) {
+    const result = await this.statement(`UPDATE user_authorizations SET refresh_claim='interrupted'
+      WHERE user_id=? AND protected_material=? AND refresh_claim=? AND revoked_at IS NULL`,
+    userId, previousMaterial, claim).run();
+    return (result.meta?.changes ?? 0) === 1;
+  }
+
   async refreshAuthorization(userId, previousMaterial, protectedMaterial, expiresAt, claim = null) {
     const now = this.now();
     const result = await this.statement(`UPDATE user_authorizations SET protected_material=?, expires_at=?, updated_at=?, refresh_claim=NULL
