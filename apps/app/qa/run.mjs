@@ -31,7 +31,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { generateKeyPairSync } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { createFakeGitHub, CODE, ENTITLEMENT_FIXTURE, INSTALLATIONS, LONG_RETAINED_PATHS, pullRequests, setScale } from './fixture.mjs';
+import { createFakeGitHub, CODE, ENTITLEMENT_FIXTURE, INSTALLATIONS, LONG_RETAINED_PATHS, pullRequests, setScale, TOKEN } from './fixture.mjs';
+import { createProtector } from '../src/lib/protector.mjs';
 import { seedLocalState, executeLocal, recordLocalDelivery } from './seed.mjs';
 import { proManage, historyOnlyManage, planChoiceReturn, freeManage, businessManage, delegateManage, setupRecovery, manageAccess, COMMERCIAL_PRO, COMMERCIAL_FREE, COMMERCIAL_BUSINESS } from './manage.mjs';
 import { participationJourney, typedRewardJourney, TYPED_REWARD_SPECIMENS, rewardOnlyJourney, nullableReceiverJourney, COMMERCIAL_BETA, COMMERCIAL_REWARD_ONLY, NULLABLE_LINK, NULLABLE_SIGNING_KEY, QA_CAMPAIGN } from './participation.mjs';
@@ -572,15 +573,86 @@ async function signIn({ entry, recovery = false } = {}) {
   check('callback continues into a session and lands on the overview', new URL(page.url()).pathname === '/', `${page.url()} :: ${(await page.evaluate(() => document.body.innerText)).replace(/\s+/gu, ' ').slice(0, 300)}`);
 }
 
+async function pendingRenewalJourney() {
+  // Keep the signed-in browser and give its local grant an access token due for renewal.
+  await stopWorker();
+  const protector = createProtector({ secret: 'fixture-seal-key-with-enough-length' });
+  const sealed = await protector.seal({ accessToken: TOKEN, refreshToken: 'fixture-one-use', accessExpiresAt: QA_NOW });
+  executeLocal(`UPDATE user_authorizations SET protected_material='${sealed}' WHERE user_id=123`, STATE);
+  await startWorker(ENTITLEMENT_FIXTURE);
+  let release, started, exchanges = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  const claimed = new Promise(resolve => { started = resolve; });
+  github.state.refreshResponse = async () => {
+    exchanges++;
+    started();
+    await held;
+    return Response.json({ access_token: TOKEN, refresh_token: 'fixture-next-refresh', expires_in: 28800, refresh_token_expires_in: 15897600 });
+  };
+  const winner = page.request.get(`${ORIGIN}/files?render=document`);
+  const pending = page.locator('[data-loading-status], [data-navigation-status]');
+  try {
+    await claimed;
+    await page.goto(`${ORIGIN}/prs`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-loading-retry]:visible, [data-navigation-retry]:visible').nth(1).waitFor();
+    check('the page and repository list explain a pending renewal and offer retry', await pending.count() === 2
+      && (await pending.allTextContents()).every(text => /renew.*try again/iu.test(text))
+      && !await page.getByRole('link', { name: 'Sign in again' }).count());
+    await shot('renewal-pending');
+  } finally {
+    release();
+    github.state.refreshResponse = null;
+  }
+  check('the delayed winner commits one exchange', (await winner).ok() && exchanges === 1);
+  await page.locator('[data-navigation-retry]').click();
+  await page.locator('[data-nav-repo="parser-guild/parser-lab"]').waitFor();
+  await page.locator('[data-loading-retry]').focus();
+  await page.keyboard.press('Enter');
+  await settled();
+  check('retry reads the renewed grant in the same browser session', exchanges === 1
+    && new URL(page.url()).pathname === '/prs' && await page.locator('[data-nav-repo="parser-guild/parser-lab"]').isVisible()
+    && !await page.locator('[data-analytical-loading], [data-load-error]').count());
+}
+
 async function interruptedRenewalJourney() {
   // Simulate a worker disappearing after claiming the one-use renewal. Keep
   // the existing browser cookie and the sealed grant in this disposable D1.
-  await stopWorker();
-  executeLocal("UPDATE user_authorizations SET refresh_claim='2026-01-01T00:00:00.000Z/fixture' WHERE user_id=123", STATE);
-  await startWorker(ENTITLEMENT_FIXTURE);
   const reason = '/sign-in?reason=E_AUTH_REFRESH_INTERRUPTED';
-  const calls = github.calls.length;
   const files = `${ORIGIN}/files`;
+  async function strandGrant() {
+    await stopWorker();
+    executeLocal("UPDATE user_authorizations SET refresh_claim='2026-01-01T00:00:00.000Z/fixture' WHERE user_id=123", STATE);
+    await startWorker(ENTITLEMENT_FIXTURE);
+  }
+  if (edition.premium) {
+    // Let common data and navigation arrive before the interrupted enrichment request.
+    let releaseEnrichment;
+    const gate = new Promise(resolve => { releaseEnrichment = resolve; });
+    const holdEnrichment = async route => {
+      if (route.request().headers()['x-diffdevil-render'] === 'enrichment') await gate;
+      await route.continue();
+    };
+    await page.route(files, holdEnrichment);
+    try {
+      await page.goto(files, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-premium-region="files-body"][data-pending="loading"]').waitFor();
+      await page.locator('[data-nav-repo="parser-guild/parser-lab"]').waitFor();
+      await page.locator('[data-analytical-notifications]:not([data-notifications-pending])').waitFor({ state: 'attached' });
+      await strandGrant();
+      releaseEnrichment();
+      const link = page.locator('[data-premium-region="files-body"]').getByRole('link', { name: 'Sign in again' });
+      await link.waitFor();
+      check('interrupted enrichment offers sign-in in place of retry and keeps navigation', await link.getAttribute('href') === reason
+        && !await page.locator('[data-premium-retry]:visible').count() && await page.locator('[data-nav-repo="parser-guild/parser-lab"]').isVisible());
+      await shot('renewal-enrichment');
+      await link.click();
+      await page.waitForURL(ORIGIN + reason);
+    } finally {
+      releaseEnrichment();
+      await page.unroute(files, holdEnrichment);
+    }
+  } else await strandGrant();
+  const calls = github.calls.length;
   // Let the repository list answer first so a document redirect cannot hide its recovery control.
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -1081,6 +1153,7 @@ try {
     await loadingJourney(ctx);
     await scopeUnavailableJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE); } });
     if (edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs')) await fileReadJourney({ ...ctx, scale: LOADING_SCALE });
+    await pendingRenewalJourney();
     await interruptedRenewalJourney();
   } else if (ADMISSION_ONLY) {
     await startWorker(ENTITLEMENT_FIXTURE);

@@ -15,6 +15,8 @@ No provider-derived repository name, plan or measurement is included in that gen
 the current viewer independently of the analytical population. Every acquisition opens the current authorization again; HTML fragments
 are private and not cached. Common analytical panels can finish before premium file regions and optional Manage
 notifications. A temporary read failure stays in its region with a keyboard-operable retry and explicit unavailable standing.
+While GitHub access is being renewed, the page, repository list and file-history regions explain the wait
+beside their retry controls. A view change keeps the previous view visible until the new one can load.
 When GitHub access needs a fresh sign-in, the document opens the sign-in page and independent repository or
 file-history reads offer **Sign in again** in place of Retry.
 Late replies cannot replace a newer selected scope or period. With JavaScript disabled, the shell links to the complete
@@ -123,7 +125,9 @@ against its exact claim. The claim stays occupied because GitHub may already hav
 A fresh verified sign-in replaces the uncertain grant. Existing sessions remain valid through the interruption.
 Explicit provider invalidation and account/service disconnect still retire the grant and sessions. This uses the
 existing column. The local D1 tests cover concurrent readers, ambiguous answers and recovery. The `--loading`
-browser journey exercises the stranded repository list, Files and Pull requests through sign-in and back.
+browser journey holds one renewal through the concurrent wait, then retries the page and repository list
+after the replacement commits. It also exercises the stranded repository list, Files and Pull requests through
+sign-in and back. With the public extension fixture it checks interruption during file-history enrichment.
 
 ## Inspect and admit a repository
 

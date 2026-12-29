@@ -4,6 +4,7 @@ import { swapTo, carryCharts } from './charts/mount';
 import { preserveNavigation } from './navigation-state';
 import { loadFragmentModules } from './fragment-modules';
 import { analyticalAcquisitionKey } from '../lib/scope.mjs';
+import { requireAnalyticalResponse, renewalPendingMessage } from '../lib/analytical-request.mjs';
 
 /** Hashes name a focus/anchor within a document, not a different analytical acquisition. */
 function documentUrl(value: string): string { const url = new URL(value, location.origin); url.hash = ''; return url.href; }
@@ -35,7 +36,7 @@ async function fragment(url: string, part: 'navigation' | 'notifications' | 'enr
   if (response.redirected && response.url === new URL(recoveryPath, location.origin).href) {
     throw new Error('E_AUTH_REFRESH_INTERRUPTED');
   }
-  if ((!response.ok && response.status !== 404) || response.redirected) throw new Error('E_ANALYTICAL_READ');
+  requireAnalyticalResponse(response);
   return new DOMParser().parseFromString(await response.text(), 'text/html');
 }
 
@@ -43,13 +44,14 @@ export function loadAnalyticalDocument(): void {
   document.addEventListener('diffdevil:page', event => { void enrich((event as CustomEvent).detail?.reason); void notifications(location.href); notificationBadge(); });
   document.addEventListener('diffdevil:load-failed', event => {
     if (document.querySelector('[data-analytical-loading]')) return;
-    const { url, reason } = (event as CustomEvent).detail;
+    const { url, reason, renewalPending } = (event as CustomEvent).detail;
     const main = document.querySelector('#main');
     if (!main) return;
     main.querySelector('[data-load-error]')?.remove();
     const notice = document.createElement('div');
     notice.className = 'a-note'; notice.dataset.loadError = ''; notice.setAttribute('role', 'alert');
-    notice.append('The new view could not load. The previous view is still displayed. ');
+    notice.append(renewalPending ? `${renewalPendingMessage} The previous view is still displayed. `
+      : 'The new view could not load. The previous view is still displayed. ');
     const button = document.createElement('button');
     button.className = 'btn btn-quiet'; button.textContent = 'Retry view';
     button.addEventListener('click', () => { notice.remove(); void swapTo(url, { reason }); });
@@ -85,7 +87,8 @@ export function loadAnalyticalDocument(): void {
         showSignIn(control, message, retryFocused && document.activeElement === document.body);
         return;
       }
-      if (message) message.textContent = 'Repositories could not load. Navigation is still available.';
+      const renewalPending = error instanceof Error && error.message === 'E_AUTH_REFRESH_PENDING';
+      if (message) message.textContent = renewalPending ? renewalPendingMessage : 'Repositories could not load. Navigation is still available.';
       if (control) control.hidden = false;
     }
   }
@@ -108,13 +111,15 @@ export function loadAnalyticalDocument(): void {
 
   retry.addEventListener('click', () => void populate());
   document.querySelector('[data-navigation-retry]')?.addEventListener('click', () => void navigation());
-  document.addEventListener('diffdevil:load-failed', () => {
+  document.addEventListener('diffdevil:load-failed', event => {
     if (!current()) return;
+    const { renewalPending } = (event as CustomEvent).detail;
     region.setAttribute('aria-busy', 'false');
     scopeStatus.textContent = 'current data unavailable';
-    status.textContent = 'Data could not load. Measurements and populations are unavailable, not zero. Retry this view or use the navigation.';
+    status.textContent = renewalPending ? renewalPendingMessage
+      : 'Data could not load. Measurements and populations are unavailable, not zero. Retry this view or use the navigation.';
     retry.hidden = false;
-    announce('Data could not load. Retry is available.');
+    announce(renewalPending ? renewalPendingMessage : 'Data could not load. Retry is available.');
   });
   void navigation();
   void notifications(url);
@@ -178,12 +183,13 @@ async function enrich(reason = 'enrichment'): Promise<void> {
   } catch (error) {
     if (controller.signal.aborted || acquisitionKey(location.href) !== acquisitionKey(url) || !slots.some(slot => slot.isConnected)) return;
     const interrupted = error instanceof Error && error.message === 'E_AUTH_REFRESH_INTERRUPTED';
+    const renewalPending = error instanceof Error && error.message === 'E_AUTH_REFRESH_PENDING';
     for (const slot of slots) {
       if (!slot.isConnected) continue;
       slot.setAttribute('aria-busy', 'false');
       slot.dataset.pending = 'failed';
       const status = slot.querySelector('[data-region-status]');
-      if (status) status.textContent = 'This region could not load. Its measurements are unavailable, not zero.';
+      if (status) status.textContent = renewalPending ? renewalPendingMessage : 'This region could not load. Its measurements are unavailable, not zero.';
       const retry = slot.querySelector<HTMLButtonElement>('[data-premium-retry]');
       // Files cannot keep a previous result once its replacement failed to establish
       // current access or readable history. The first child is the pending region itself.
@@ -204,7 +210,8 @@ async function enrich(reason = 'enrichment'): Promise<void> {
         };
       }
     }
-    announce(interrupted ? 'We couldn’t confirm renewed GitHub access. Sign in again to continue.' : 'File history could not load. The other panels remain available.');
+    if (interrupted) announce('We couldn’t confirm renewed GitHub access. Sign in again to continue.');
+    else announce(renewalPending ? renewalPendingMessage : 'File history could not load. The other panels remain available.');
   }
 }
 

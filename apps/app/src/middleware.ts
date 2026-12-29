@@ -10,7 +10,7 @@ import { createAppRuntime } from './lib/runtime.mjs';
 import { premium } from './premium/index.mjs';
 import { openSession, pageHeaders, securityHeaders, cookieValue, SESSION_COOKIE } from './lib/routes.mjs';
 import { resolveViewer } from './lib/viewer.mjs';
-import { analyticalRoute, analyticalRepositoryNames, openAnalyticalShell } from './lib/analytical-request.mjs';
+import { analyticalRoute, analyticalRepositoryNames, openAnalyticalShell, renewalPendingMessage } from './lib/analytical-request.mjs';
 
 const PUBLIC = [/^\/sign-in$/u, /^\/auth\//u, /^\/health\//u, /^\/fragments\//u];
 
@@ -63,7 +63,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
     const opened = await openSession(context.request, runtime);
     if ('refusal' in opened) {
-      if (opened.refusal === 'E_AUTH_REFRESH_PENDING') return new Response('GitHub access is still being renewed. Try again shortly.', { status: 503, headers: pageHeaders(runtime) });
+      if (opened.refusal === 'E_AUTH_REFRESH_PENDING') {
+        return new Response(renewalPendingMessage, {
+          status: 503, headers: { ...pageHeaders(runtime), 'x-diffdevil-refusal': opened.refusal }
+        });
+      }
       if (analytical && opened.refusal === 'E_AUTHORIZATION_UNAVAILABLE') return new Response('Current authorization could not be established. Retry this view.', { status: 503, headers: pageHeaders(runtime) });
       return context.redirect(`/sign-in?reason=${encodeURIComponent(opened.refusal)}`, 303);
     }
