@@ -110,6 +110,30 @@ async function enrich(reason = 'enrichment'): Promise<void> {
   try {
     const next = await fragment(url, 'enrichment', controller.signal);
     if (controller.signal.aborted || acquisitionKey(location.href) !== acquisitionKey(url) || !slots.every(slot => slot.isConnected)) return;
+    const replacement = next.querySelector('.a-frame');
+    if (replacement && slots[0].dataset.premiumRegion === 'files-body') {
+      // The fresh Files frame withheld a repository the previous request had seen.
+      // Keep the independent notices and replace every surface that used the earlier grant.
+      const modules = loadFragmentModules(next);
+      const frame = document.querySelector('.a-frame')!;
+      const focused = document.activeElement as HTMLElement | null;
+      const restoreNavigation = preserveNavigation();
+      const notices = frame.querySelector('[data-analytical-notifications]');
+      if (notices) replacement.querySelector('[data-analytical-notifications]')?.replaceWith(notices);
+      frame.replaceWith(replacement);
+      try { await modules; }
+      finally {
+        if (replacement.isConnected) {
+          document.dispatchEvent(new CustomEvent('diffdevil:page'));
+          restoreNavigation();
+          if (focused && !focused.isConnected && document.activeElement === document.body) {
+            const heading = document.querySelector<HTMLElement>('#main h1');
+            heading?.setAttribute('tabindex', '-1'); heading?.focus({ preventScroll: true });
+          }
+        }
+      }
+      return;
+    }
     for (const slot of slots) {
       const fresh = next.querySelector<HTMLElement>(`[data-premium-region="${CSS.escape(slot.dataset.premiumRegion!)}"]`);
       if (!fresh || fresh.dataset.pending) throw new Error('E_ANALYTICAL_READ');
@@ -139,8 +163,15 @@ async function enrich(reason = 'enrichment'): Promise<void> {
       const status = slot.querySelector('[data-region-status]');
       if (status) status.textContent = 'This region could not load. Its measurements are unavailable, not zero.';
       const retry = slot.querySelector<HTMLButtonElement>('[data-premium-retry]');
+      // Files cannot keep a previous result once its replacement failed to establish
+      // current access or readable history. The first child is the pending region itself.
+      const focused = document.activeElement;
+      if (slot.dataset.premiumRegion === 'files-body') {
+        for (const previous of [...slot.children].slice(1)) previous.remove();
+      }
       if (retry) {
         retry.hidden = false;
+        if (focused && !focused.isConnected) retry.focus({ preventScroll: true });
         retry.onclick = () => {
           for (const candidate of slots) { candidate.dataset.pending = 'true'; candidate.setAttribute('aria-busy', 'true'); }
           void enrich();

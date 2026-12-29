@@ -60,7 +60,7 @@ function visibleCapacity(capacity, repositories) {
  * Load the console's model for the signed-in viewer. `fresh` bypasses the status cache (every Manage page), the badge
  * does not. Repositories carry their explanatory state; namespaces carry their plan, funding and capacity.
  */
-export async function loadManage({ viewer, session, runtime, fresh = true }) {
+export async function loadManage({ viewer, session, runtime, fresh = true, inventoryOnly = false }) {
   const manage = runtime.manage;
   const userId = viewer.userId;
   // A saved choice of what stays becomes durable state as soon as the reduction it was made for has taken effect.
@@ -125,7 +125,7 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
   for (const namespace of namespaces) {
     const allowances = namespace.funding.kind === 'personal-pro' ? runtime.grantAllowances : runtime.allowances;
     if (namespace.funding.kind === 'free-awaiting-pro' || namespace.funding.kind === 'personal-pro' && namespace.funding.authority === 'present') {
-      const capacity = await runtime.operating.grantOrganisationCapacity(namespace.accountId, namespace.funding.kind === 'free-awaiting-pro');
+      const capacity = await runtime.operating.grantOrganisationCapacity(namespace.accountId, namespace.funding.kind === 'free-awaiting-pro', inventoryOnly ? namespace.repositories : undefined);
       namespace.capacity = visibleCapacity(capacity, namespace.repositories);
     }
     if (!namespace.capacity) namespace.capacity = capacityOf({ plan: namespace.plan, kind: namespace.kind, pooled: false, repositories: namespace.repositories }, { allowances, keep: ['own-slot', 'paused'].includes(namespace.funding.kind) ? keep : null });
@@ -148,7 +148,8 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
   // sees when it stopped reaching new repositories and can choose it again for themselves.
   for (const namespace of businessScopes) {
     const setup = namespace.accountId === null ? null : await Promise.resolve().then(() => manage.automaticSetup?.(namespace.accountId)).catch(() => null);
-    namespace.automaticSetup = setup ? { ...setup, held: (await Promise.resolve().then(() => manage.setupHeld?.(namespace.accountId, setup.savedAt)).catch(() => null)) ?? { count: 0, latestAt: null, reason: null } } : null;
+    namespace.automaticSetup = setup ? { ...setup, held: (await Promise.resolve().then(() => manage.setupHeld?.(namespace.accountId, setup.savedAt,
+      inventoryOnly ? namespace.repositories.map(repository => repository.repositoryId) : undefined)).catch(() => null)) ?? { count: 0, latestAt: null, reason: null } } : null;
   }
   const model = { userId, login: viewer.login, jobs, viewerPlan, personalPro: viewer.personalPro === true, includedConnection, grantConnection,
     grantPrivateLimit: runtime.grantAllowances?.proOrganisation.private, hosted: runtime.commercial !== undefined, commercialSource: runtime.commercialSource, commercial, serviceConnection, freeConnection, freeConnected, departure, planChoice,
@@ -158,10 +159,12 @@ export async function loadManage({ viewer, session, runtime, fresh = true }) {
 }
 
 /** The navigation's Manage badge: the same decisions the Overview lists, from the cached model. */
-export async function manageBadge({ viewer, session, runtime }) {
+export async function manageBadge({ viewer, session, runtime, inventoryOnly = false }) {
   if (!viewer || !session || !runtime?.manage) return { count: 0, urgent: false };
   try {
-    const model = await runtime.cache.get(`manage-model:${viewer.userId}`, () => loadManage({ viewer, session, runtime, fresh: false }), STATUS_TTL_MS);
+    // Key the scoped badge by the repository IDs it may count, never by a URL hint or the full account model.
+    const inventory = inventoryOnly ? `:inventory:${viewer.repositories.map(repository => repository.repositoryId).sort().join(',')}` : '';
+    const model = await runtime.cache.get(`manage-model:${viewer.userId}${inventory}`, () => loadManage({ viewer, session, runtime, fresh: false, inventoryOnly }), STATUS_TTL_MS);
     return { count: model.attention.length, urgent: model.attention.some(item => item.tone === 'err') };
   } catch { return { count: 0, urgent: false }; }
 }

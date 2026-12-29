@@ -99,14 +99,14 @@ export async function loadView({ url, viewer, session, runtime, surface = 'prs',
   const expectedScope = detailRepository ? { kind: 'namespace', namespace: detailRepository.owner } : scope;
   const expectedRepositories = detailRepository ? [detailRepository] : repositories;
   const expected = entitlementFor(viewer, expectedScope, expectedRepositories);
-  // The common Files responses render scope and entitlement. PR titles and legacy PR rows
-  // belong to content reads; the deferred file body will acquire the data it needs.
+  // The common Files responses render scope and entitlement. The Files ranking and card
+  // use the retained file facts; live PR titles belong to other destinations, including File detail.
   const filePageShell = runtime.deferPremium && (surface === 'files' || surface === 'file');
   const showSummary = !filePageShell || surface === 'files';
   const [coverage, bounds, titles] = await Promise.all([
     showSummary ? runtime.store.analyticalCoverage(ids) : { counts: new Map(), first: null, latest: null },
     showSummary ? runtime.store.observationBounds(ids) : { first: null, latest: null },
-    loadTitles({ reads: session.reads, repositories: filePageShell ? [] : historyRepositories, cache: runtime.cache, userId: viewer.userId })
+    loadTitles({ reads: session.reads, repositories: filePageShell || surface === 'files' ? [] : historyRepositories, cache: runtime.cache, userId: viewer.userId })
   ]);
   const retainedRepositories = historyRepositories.filter(repository => (coverage.counts.get(repository.repositoryId) ?? 0) > 0);
   const pathlessOnly = historyRepositories.filter(repository => (coverage.counts.get(repository.repositoryId) ?? 0) === 0);

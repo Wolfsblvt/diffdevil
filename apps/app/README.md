@@ -11,17 +11,23 @@ at that same root. The product website remains the fuller product explanation.
 ## Analytical loading
 
 The six analytical destinations first return the protected shell and navigation links after a local session check.
-No repository name, plan or measurement is included in that generic shell. Navigation then reads the current viewer
-independently of the analytical population. Every acquisition opens the current authorization again; HTML fragments
+No provider-derived repository name, plan or measurement is included in that generic shell. Navigation then reads
+the current viewer independently of the analytical population. Every acquisition opens the current authorization again; HTML fragments
 are private and not cached. Common analytical panels can finish before premium file regions and optional Manage
 notifications. A failed read stays in its region with a keyboard-operable retry and explicit unavailable standing.
 Late replies cannot replace a newer selected scope or period. With JavaScript disabled, the shell links to the complete
-server-rendered document using `render=document`.
+server-rendered document using `render=document`. The signed-in Files navigation and notifications use the
+ordinary viewer inventory. They can finish while the explicit repository lookup is pending. The initial Files
+navigation and notification badge leave the selected repository out of their inventory. The initial page swap
+carries the same notification region, so that acquisition runs once even if the answer is still pending.
 
 Period, bucket and chart-selection interactions keep the previous view while common data loads. Common results then
 commit independently of premium acquisition; existing premium chart objects remain usable with a visible previous-selection
-notice until their new models arrive. The premium response renders only the requested regions, without rendering and
-discarding the common page's charts again. Both common and premium updates retain chart instances and keyboard state.
+notice until their new models arrive. Files clears the previous result if its replacement fails. The premium response
+normally renders only the requested regions, avoiding a second render of the common charts. A later Files read
+that cannot confirm the selected repository replaces the header, navigation and results using the narrower viewer,
+keeps independently acquired notifications, and offers a retry of the full view. Both common and premium updates
+retain chart instances and keyboard state where the new view can still use them.
 
 The shared current-policy notice travels with the population that supplied its basis. Files keeps its title and
 period controls in the common response; its public deferred-body wrapper renders policy provenance or unavailable/retry

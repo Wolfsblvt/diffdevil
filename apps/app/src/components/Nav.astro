@@ -7,8 +7,8 @@ import Icon from './Icon.astro';
 import PlanChip from './PlanChip.astro';
 import { link } from '../lib/scope.mjs';
 import { namespacePlan, namespaceSelection } from '../lib/view.mjs';
-interface Props { viewer: any; nav: { section: string; active: number | null; premium: boolean }; view?: any; badge?: { count: number; urgent: boolean } | null }
-const { viewer, nav, view, badge = null } = Astro.props;
+interface Props { viewer: any; nav: { section: string; active: number | null; premium: boolean }; view?: any; badge?: { count: number; urgent: boolean } | null; selectionPending?: boolean }
+const { viewer, nav, view, badge = null, selectionPending = false } = Astro.props;
 const state = view?.state ?? { s: 'all', per: '30d' };
 const carried = { s: state.s, per: state.per, r: state.r };
 const keep = ['pr', 'file', 'overview', 'manage'].includes(nav.section) ? '/' : `/${nav.section}`;
@@ -46,7 +46,7 @@ const siteOrigin = Astro.locals.app?.config?.siteOrigin ?? 'https://diffdevil.de
     </div>
     <div class="a-nav-label">Repositories</div>
     <a class="a-allrepos" href={link({ ...carried, s: 'all' }, keep)} aria-current={state.s === 'all' ? 'page' : undefined}>
-      <Icon name="overview" size={15} /><span>All repositories</span><span class="a-end">{!viewer.loading && <span class="a-count">{viewer.repositories.length}</span>}</span>
+      <Icon name="overview" size={15} /><span>All repositories</span><span class="a-end">{!viewer.loading && !selectionPending && <span class="a-count">{viewer.repositories.length}</span>}</span>
     </a>
     <label class="a-filter"><Icon name="search" size={13} /><input type="search" placeholder="Filter repositories" aria-label="Filter repositories" data-nav-filter /></label>
     {[['Yours', yours], ['Shared with you', shared]].map(([group, namespaces]: any) => namespaces.length > 0 && (
@@ -75,7 +75,9 @@ const siteOrigin = Astro.locals.app?.config?.siteOrigin ?? 'https://diffdevil.de
         ))}
       </>
     ))}
-    {viewer.loading ? <p class="a-nav-empty" role="status" data-navigation-status>Loading your repositories…</p> : viewer.repositories.length === 0 && <p class="a-nav-empty">No repository reaches this account through an App installation yet. <a class="link-quiet" href={`${siteOrigin}/app/`}>How the App is installed</a></p>}
+    {viewer.loading ? <p class="a-nav-empty" role="status" data-navigation-status>Loading your repositories…</p> : viewer.repositories.length === 0 && (selectionPending
+      ? <p class="a-nav-empty" role="status">No other repositories are available. The selected repository is checked separately.</p>
+      : <p class="a-nav-empty">No repository reaches this account through an App installation yet. <a class="link-quiet" href={`${siteOrigin}/app/`}>How the App is installed</a></p>)}
     {viewer.loading && <button class="a-linkbtn" type="button" data-navigation-retry hidden>Retry repositories</button>}
   </div>
   <div class="a-nav-foot">

@@ -67,14 +67,25 @@ export const onRequest = defineMiddleware(async (context, next) => {
       return context.redirect(`/sign-in?reason=${encodeURIComponent(opened.refusal)}`, 303);
     }
     context.locals.session = opened;
+    const explicitRepositories = analyticalRepositoryNames(context.url);
+    const explicitFiles = analytical?.section === 'files' && explicitRepositories.length > 0;
+    const independentFilesChrome = explicitFiles && (render === 'navigation' || render === 'notifications');
+    const filesEnrichment = explicitFiles && render === 'enrichment';
+    context.locals.independentFilesChrome = independentFilesChrome;
     try { context.locals.viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache,
-      explicitRepositories: analyticalRepositoryNames(context.url) }); }
+      // Only a fresh data response can add the explicit selection to the independent inventory.
+      explicitRepositories: independentFilesChrome ? [] : explicitRepositories,
+      excludeRepositories: independentFilesChrome ? explicitRepositories : [],
+      withholdUnconfirmedExplicit: filesEnrichment }); }
     catch (error) {
       const code = (error as { code?: string })?.code === 'E_GITHUB_RATE_LIMIT' ? 'E_GITHUB_RATE_LIMIT' : 'E_PROVIDER_UNAVAILABLE';
       if (analytical) return new Response('Current repository access could not be read. Retry this view.', { status: 503, headers: pageHeaders(runtime) });
       return context.redirect(`/sign-in?reason=${encodeURIComponent(code)}`, 303);
     }
     if (analytical) {
+      const selectionWithheld = explicitFiles && !independentFilesChrome && explicitRepositories.some(name => !context.locals.viewer.repositories
+        .some((repository: { fullName: string }) => repository.fullName.toLowerCase() === name.toLowerCase()));
+      context.locals.filesSelectionWithheld = selectionWithheld;
       context.locals.analyticalUrl = context.url.href;
       context.locals.deferChrome = context.url.searchParams.get('render') !== 'document';
       context.locals.deferPremium = render === 'page' && context.url.searchParams.get('render') !== 'document';
@@ -83,7 +94,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
         runtime.deferPremium = true;
       }
       if (render === 'navigation' || render === 'notifications') return context.rewrite(`/render/analytical-${render}${context.url.search}`);
-      if (render === 'enrichment') return context.rewrite(`/render/analytical-premium${context.url.search}`);
+      // A late refusal must replace the common scope as well as the premium body. Reuse
+      // the normal Files document with this request's freshly resolved, narrower viewer.
+      if (render === 'enrichment' && !selectionWithheld) return context.rewrite(`/render/analytical-premium${context.url.search}`);
     }
   }
   const response = await next();

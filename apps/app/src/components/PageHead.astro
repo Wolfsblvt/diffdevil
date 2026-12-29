@@ -5,14 +5,14 @@
 import { ago } from '../lib/format.mjs';
 import { scopeLine } from '../lib/view.mjs';
 import CurrentPolicy from './CurrentPolicy.astro';
-interface Props { view: any; title: string; crumbs?: { label: string; href?: string }[]; period?: boolean; scope?: boolean; policyNotice?: boolean }
-const { view, title, crumbs = [], period = true, scope = true, policyNotice = true } = Astro.props;
+interface Props { view: any; title: string; crumbs?: { label: string; href?: string }[]; period?: boolean; scope?: boolean; policyNotice?: boolean; scopeBreadcrumb?: boolean }
+const { view, title, crumbs = [], period = true, scope = true, policyNotice = true, scopeBreadcrumb = true } = Astro.props;
 const line = scopeLine(view);
 // Premium fragments render through an internal rewrite; period links must target the authenticated page URL.
 const pagePath = new URL(Astro.locals.analyticalUrl ?? Astro.url.href).pathname;
 const trail: { label: string; href?: string }[] = [{ label: 'All repositories', href: view.href('/', { s: 'all' }) }];
-if (view.scope.kind === 'namespace') trail.push({ label: view.scope.namespace });
-if (view.scope.kind === 'repository') trail.push({ label: view.scope.namespace, href: view.href('/', { s: `@${view.scope.namespace}` }) }, { label: view.scope.name, href: view.href('/') });
+if (scopeBreadcrumb && view.scope.kind === 'namespace') trail.push({ label: view.scope.namespace });
+if (scopeBreadcrumb && view.scope.kind === 'repository') trail.push({ label: view.scope.namespace, href: view.href('/', { s: `@${view.scope.namespace}` }) }, { label: view.scope.name, href: view.href('/') });
 trail.push(...crumbs);
 ---
 <div class="a-head">

@@ -37,7 +37,7 @@ import { proManage, historyOnlyManage, planChoiceReturn, freeManage, businessMan
 import { participationJourney, typedRewardJourney, TYPED_REWARD_SPECIMENS, rewardOnlyJourney, nullableReceiverJourney, COMMERCIAL_BETA, COMMERCIAL_REWARD_ONLY, NULLABLE_LINK, NULLABLE_SIGNING_KEY, QA_CAMPAIGN } from './participation.mjs';
 import { appBuildTarget } from '../build-target.mjs';
 import { admissionJourney, seedAdmissionStore } from './admission.mjs';
-import { loadingJourney } from './loading.mjs';
+import { filesChromeJourney, loadingJourney } from './loading.mjs';
 import { scopeUnavailableJourney } from './scope-unavailable.mjs';
 import { namespaceFundingJourney } from './namespace-funding.mjs';
 import { fileReadJourney } from './file-read.mjs';
@@ -1019,8 +1019,14 @@ try {
     await signIn();
     await currentPolicyJourney({ ...ctx, github, publicFileFixture: edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs'), restart: async policyCredentials => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE, STATE, { policyCredentials }); } });
   } else if (LOADING_ONLY) {
-    await startWorker(ENTITLEMENT_FIXTURE);
+    await recordLocalDelivery(STATE, { repositoryId: 1001, installationId: 10, state: 'terminal', code: 'E_APP_REPOSITORY_CONFIGURATION' });
+    const startFilesChrome = () => startWorker(ENTITLEMENT_FIXTURE, STATE, { commercial: COMMERCIAL_PRO });
+    await startFilesChrome();
     await signIn();
+    await filesChromeJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startFilesChrome(); } });
+    await stopWorker();
+    executeLocal("DELETE FROM deliveries WHERE repository_id=1001 AND code='E_APP_REPOSITORY_CONFIGURATION' AND delivery_id LIKE 'qa-%'", STATE);
+    await startWorker(ENTITLEMENT_FIXTURE);
     await loadingJourney(ctx);
     await scopeUnavailableJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE); } });
     if (edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs')) await fileReadJourney({ ...ctx, scale: LOADING_SCALE });
