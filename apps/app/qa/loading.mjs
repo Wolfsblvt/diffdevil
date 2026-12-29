@@ -1,6 +1,94 @@
 // SPDX-License-Identifier: AGPL-3.0-only WITH AdditionRef-diffdevil-premium-interface-exception-1.0
 /** The built Worker and retained fixture, with the data reply held/refused independently of its document. */
+import { setTimeout as delay } from 'node:timers/promises';
 import { readViewState } from '../src/lib/scope.mjs';
+
+/** Hold the real selected-repository request at the local GitHub provider, after warming its inventory. */
+export async function filesChromeJourney({ page, check, ORIGIN, settled, github, joined }) {
+  const url = `${ORIGIN}/files?s=parser-guild%2Fparser-lab&per=90d`;
+  const selected = '[data-nav-repo="parser-guild/parser-lab"]';
+  const sibling = '[data-nav-repo="parser-guild/grammar-fuzz"]';
+  const notification = '[data-analytical-notifications]:not([data-notifications-pending]):not([data-notifications-unavailable])';
+  await page.goto(url, { waitUntil: 'networkidle' });
+  await settled();
+  await page.locator(selected).waitFor();
+
+  const parts = [];
+  const collect = request => {
+    const part = request.headers()['x-diffdevil-render'];
+    if (part && new URL(request.url()).pathname === '/files') parts.push(part);
+  };
+  const provider = github.fetch;
+  let release, reached;
+  const gate = new Promise(resolve => { release = resolve; });
+  const selectedRead = new Promise(resolve => { reached = resolve; });
+  github.fetch = async (input, init) => {
+    if (input.pathname === '/repos/parser-guild/parser-lab') { reached(); await gate; }
+    return provider(input, init);
+  };
+  page.on('request', collect);
+  const callOffset = github.calls.length;
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    check('Files opens a fresh selected-repository request', await Promise.race([
+      selectedRead.then(() => true), delay(4_000, false, { ref: false })
+    ]));
+    const ready = await Promise.all([
+      page.locator(sibling).waitFor({ timeout: 4_000 }).then(() => true, () => false),
+      page.locator(notification).waitFor({ state: 'attached', timeout: 4_000 }).then(() => true, () => false)
+    ]);
+    check('Files can use sibling navigation and notifications while the current repository read waits', ready.every(Boolean)
+      && await page.locator(selected).count() === 0 && await page.locator('[data-analytical-loading]').count() === 1,
+    JSON.stringify({ navigation: ready[0], notifications: ready[1] }));
+    release();
+    await settled();
+    const reads = github.calls.slice(callOffset);
+    const tokens = reads.filter(call => call.path === '/applications/fixture-client/token').length;
+    const repository = reads.filter(call => call.path === '/repos/parser-guild/parser-lab').length;
+    check('Files reload retains its verified selection and uses one request per independent region', await page.locator(selected).count() === 1
+      && parts.filter(part => part === 'notifications').length === 1 && tokens === parts.length
+      && repository === parts.filter(part => part === 'page' || part === 'enrichment').length,
+    JSON.stringify({ parts, tokens, repository }));
+
+    if (joined) {
+      const periodView = `${ORIGIN}/files?**`;
+      const refuseEnrichment = async route => {
+        if (route.request().headers()['x-diffdevil-render'] === 'enrichment') github.state.repositoryStatus.set(1001, 404);
+        await route.continue();
+      };
+      await page.route(periodView, refuseEnrichment);
+      try {
+        const files = page.locator('[data-premium-region="files-body"]');
+        await files.locator(':scope > *').first().waitFor({ state: 'attached' });
+        await page.getByRole('link', { name: '30 days', exact: true }).click();
+        const refused = page.locator('[data-premium-region="files-body"][data-pending="failed"]');
+        await refused.waitFor({ state: 'attached' });
+        check('Files discards previous results if access is refused between the common page and enrichment', await refused.locator(':scope > *').count() === 1
+          && await refused.locator('[data-premium-retry]').isVisible() && await page.locator(sibling).count() === 1);
+      } finally { await page.unroute(periodView, refuseEnrichment); }
+    }
+
+    github.state.repositoryStatus.set(1001, 404);
+    await page.goto(url, { waitUntil: 'networkidle' });
+    await settled();
+    check('warm Files access refusal omits the former population and repository but keeps independent chrome', await page.locator('[data-scope-unavailable]').count() === 1
+      && await page.locator(selected).count() === 0 && await page.locator(sibling).count() === 1
+      && await page.locator(notification).count() === 1 && await page.locator('[data-premium-region], [data-file-row]').count() === 0);
+
+    github.state.repositoryStatus.set(1001, 503);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const retry = page.locator('[data-loading-retry]');
+    await Promise.all([retry.waitFor(), page.locator(sibling).waitFor(), page.locator(notification).waitFor({ state: 'attached' })]);
+    check('an unavailable Files repository leaves data retry and independent chrome usable', await retry.isVisible()
+      && await page.locator(selected).count() === 0 && await page.locator(sibling).count() === 1
+      && await page.locator(notification).count() === 1 && await page.locator('[data-premium-region], [data-file-row]').count() === 0);
+  } finally {
+    release();
+    github.fetch = provider;
+    github.state.repositoryStatus.delete(1001);
+    page.off('request', collect);
+  }
+}
 
 export async function loadingJourney({ page, check, shot, ORIGIN, settled, joined }) {
   const scope = '/?s=%40parser-guild&per=90d';

@@ -138,6 +138,12 @@ export async function swapTo(url: string, { reason }: { reason: 'period' | 'buck
     pending.append(...previous.childNodes);
   }
   const finishCharts = carryCharts(nextFrame, reason);
+  // The initial population replaces the same document. Keep the notification node that
+  // owns its already-started request, including a reply that arrived before the page.
+  if (reason === 'initial' && frame.querySelector('[data-analytical-loading]')) {
+    const notifications = frame.querySelector('[data-analytical-notifications]');
+    if (notifications) nextFrame.querySelector('[data-analytical-notifications]')?.replaceWith(notifications);
+  }
   const scroll = window.scrollY;
   frame.replaceWith(nextFrame);
   document.title = next.title;

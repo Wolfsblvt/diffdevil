@@ -67,8 +67,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
       return context.redirect(`/sign-in?reason=${encodeURIComponent(opened.refusal)}`, 303);
     }
     context.locals.session = opened;
+    const explicitRepositories = analyticalRepositoryNames(context.url);
+    const filesChrome = analytical?.section === 'files' && (render === 'navigation' || render === 'notifications');
     try { context.locals.viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache,
-      explicitRepositories: analyticalRepositoryNames(context.url) }); }
+      // Files chrome has its own inventory. Only the data response can put the explicit
+      // selection back in navigation, after checking it against the current GitHub grant.
+      explicitRepositories: filesChrome ? [] : explicitRepositories,
+      excludeRepositories: filesChrome && render === 'navigation' ? explicitRepositories : [] }); }
     catch (error) {
       const code = (error as { code?: string })?.code === 'E_GITHUB_RATE_LIMIT' ? 'E_GITHUB_RATE_LIMIT' : 'E_PROVIDER_UNAVAILABLE';
       if (analytical) return new Response('Current repository access could not be read. Retry this view.', { status: 503, headers: pageHeaders(runtime) });

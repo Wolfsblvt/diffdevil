@@ -139,8 +139,15 @@ async function enrich(reason = 'enrichment'): Promise<void> {
       const status = slot.querySelector('[data-region-status]');
       if (status) status.textContent = 'This region could not load. Its measurements are unavailable, not zero.';
       const retry = slot.querySelector<HTMLButtonElement>('[data-premium-retry]');
+      // Files cannot keep a previous result once its replacement failed to establish
+      // current access or readable history. The first child is the pending region itself.
+      const focused = document.activeElement;
+      if (slot.dataset.premiumRegion === 'files-body') {
+        for (const previous of [...slot.children].slice(1)) previous.remove();
+      }
       if (retry) {
         retry.hidden = false;
+        if (focused && !focused.isConnected) retry.focus({ preventScroll: true });
         retry.onclick = () => {
           for (const candidate of slots) { candidate.dataset.pending = 'true'; candidate.setAttribute('aria-busy', 'true'); }
           void enrich();

@@ -44,17 +44,28 @@ export function createContextCache(now = () => Date.now()) {
  * plans, and repositories with their App standing. Repositories GitHub grants but the App has
  * never recorded appear as `not-recorded`; they are visible, not counted.
  */
-export async function resolveViewer({ reads, actor, store, entitlement, cache, explicitRepositories = [] }) {
+export async function resolveViewer({ reads, actor, store, entitlement, cache, explicitRepositories = [], excludeRepositories = [] }) {
   const userId = actor.userId;
-  const profile = await cache.get(`profile:${userId}`, () => reads.profile());
-  const installations = await cache.get(`installations:${userId}`, () => reads.installations());
-  let granted = (await Promise.all(installations.map(installation => cache.get(`repositories:${userId}:${installation.id}`, () => reads.installationRepositories(installation.id))
-    .then(list => list.map(repository => ({ ...repository, accountType: installation.account?.type ?? 'User' })))))).flat();
+  const explicitNames = [...new Set(explicitRepositories)];
+  const inventory = cache.get(`installations:${userId}`, () => reads.installations()).then(installations => Promise.all(
+    installations.map(async installation => {
+      const repositories = await cache.get(`repositories:${userId}:${installation.id}`, () => reads.installationRepositories(installation.id));
+      return repositories.map(repository => ({ ...repository, accountType: installation.account?.type ?? 'User' }));
+    })
+  ));
+  const [profile, listed, currentRepositories] = await Promise.all([
+    cache.get(`profile:${userId}`, () => reads.profile()),
+    inventory,
+    // Explicit destinations re-authorise even a cached/listed identity. This read need not wait for discovery.
+    Promise.all(explicitNames.map(fullName => reads.repository(fullName)))
+  ]);
+  const excluded = new Set(excludeRepositories.map(name => name.toLowerCase()));
+  let granted = listed.flat().filter(repository => !excluded.has(repository.fullName.toLowerCase()));
   const discovered = new Set(granted.map(repository => repository.repositoryId));
-  // Explicit destinations re-authorise even a cached/listed identity. Do not cache this observation or discover siblings.
-  for (const fullName of new Set(explicitRepositories)) {
+  // A refused explicit read removes even a previously listed name from this request's viewer.
+  for (const [index, fullName] of explicitNames.entries()) {
     granted = granted.filter(repository => repository.fullName.toLowerCase() !== fullName.toLowerCase());
-    const current = await reads.repository(fullName);
+    const current = currentRepositories[index];
     if (!current) continue;
     const explicitOnly = !discovered.has(current.repositoryId);
     granted = granted.filter(repository => repository.repositoryId !== current.repositoryId);
