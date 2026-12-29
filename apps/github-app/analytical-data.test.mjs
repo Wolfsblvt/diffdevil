@@ -79,6 +79,32 @@ test('Free and unauthorized readers cannot obtain premium names or aggregate fil
   await assert.rejects(service.query(query('overview'), actor), { code: 'E_APP_DATA_UNAUTHORIZED' });
 });
 
+test('Files overlaps independent current-policy reads and keeps the selected repository order', async () => {
+  const repositoryIds = [17, 18, 19, 20, 21];
+  const started = [];
+  const firstPolicy = Promise.withResolvers();
+  const service = createAnalyticalDataService({
+    store: { analyticalRecords: async () => [] },
+    authorize: async () => true,
+    entitlement: async () => 'pro',
+    namespace: async () => 9,
+    currentPolicy: async ({ repositoryId }) => {
+      started.push(repositoryId);
+      if (repositoryId === 17) await firstPolicy.promise;
+      return { id: `policy-${repositoryId}` };
+    },
+    premium: { files: async () => ({ files: [], sizeObservation: [] }) }
+  });
+  const result = service.query(query('files', { repositoryIds: [...repositoryIds, 22] }), { authorizedRepositoryIds: repositoryIds });
+  await new Promise(resolve => setImmediate(resolve));
+  const inFlight = [...started];
+  firstPolicy.resolve();
+  const response = await result;
+  assert.deepEqual(inFlight, repositoryIds.slice(0, 4), 'an earlier policy does not block the rest of the batch or expand its scope');
+  assert.deepEqual(started, repositoryIds);
+  assert.deepEqual(response.policies.map(policy => policy.repositoryId), repositoryIds);
+});
+
 test('scope selects namespace versus viewer entitlement and gives a Free reader the funded namespaces to point to', async () => {
   const rows = [record(), { ...record(2), repositoryId: 18 }, { ...record(3), repositoryId: 19 }];
   const reader = { userId: 123, authorizedRepositoryIds: [17, 18, 19] };

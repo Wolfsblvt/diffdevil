@@ -99,10 +99,14 @@ export async function loadView({ url, viewer, session, runtime, surface = 'prs',
   const expectedScope = detailRepository ? { kind: 'namespace', namespace: detailRepository.owner } : scope;
   const expectedRepositories = detailRepository ? [detailRepository] : repositories;
   const expected = entitlementFor(viewer, expectedScope, expectedRepositories);
+  // The common Files responses render scope and entitlement. PR titles and legacy PR rows
+  // belong to content reads; the deferred file body will acquire the data it needs.
+  const filePageShell = runtime.deferPremium && (surface === 'files' || surface === 'file');
+  const showSummary = !filePageShell || surface === 'files';
   const [coverage, bounds, titles] = await Promise.all([
-    runtime.store.analyticalCoverage(ids),
-    runtime.store.observationBounds(ids),
-    loadTitles({ reads: session.reads, repositories: historyRepositories, cache: runtime.cache, userId: viewer.userId })
+    showSummary ? runtime.store.analyticalCoverage(ids) : { counts: new Map(), first: null, latest: null },
+    showSummary ? runtime.store.observationBounds(ids) : { first: null, latest: null },
+    loadTitles({ reads: session.reads, repositories: filePageShell ? [] : historyRepositories, cache: runtime.cache, userId: viewer.userId })
   ]);
   const retainedRepositories = historyRepositories.filter(repository => (coverage.counts.get(repository.repositoryId) ?? 0) > 0);
   const pathlessOnly = historyRepositories.filter(repository => (coverage.counts.get(repository.repositoryId) ?? 0) === 0);
@@ -141,7 +145,7 @@ export async function loadView({ url, viewer, session, runtime, surface = 'prs',
   if (retained && rows.length > 0) {
     const firstChanged = new Map((data.result.development ?? []).map(entry => [`${entry.repositoryId}#${entry.pullRequest}`, entry.first]));
     for (const row of rows) pullRequests.set(`${row.repositoryId}#${row.pullRequest}`, fromRetained(row, { first: firstChanged.get(`${row.repositoryId}#${row.pullRequest}`) }));
-  } else if (!retained && ids.length > 0) {
+  } else if (!filePageShell && !retained && ids.length > 0) {
     const analysis = await runtime.store.analyses(ids, window.previousFrom, window.to);
     pullRequests = groupPullRequests(analysis.records);
     truncated = analysis.truncated;
