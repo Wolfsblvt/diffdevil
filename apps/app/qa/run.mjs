@@ -1019,9 +1019,14 @@ try {
     await signIn();
     await currentPolicyJourney({ ...ctx, github, publicFileFixture: edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs'), restart: async policyCredentials => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE, STATE, { policyCredentials }); } });
   } else if (LOADING_ONLY) {
-    await startWorker(ENTITLEMENT_FIXTURE);
+    await recordLocalDelivery(STATE, { repositoryId: 1001, installationId: 10, state: 'terminal', code: 'E_APP_REPOSITORY_CONFIGURATION' });
+    const startFilesChrome = () => startWorker(ENTITLEMENT_FIXTURE, STATE, { commercial: COMMERCIAL_PRO });
+    await startFilesChrome();
     await signIn();
-    await filesChromeJourney({ ...ctx, github });
+    await filesChromeJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startFilesChrome(); } });
+    await stopWorker();
+    executeLocal("DELETE FROM deliveries WHERE repository_id=1001 AND code='E_APP_REPOSITORY_CONFIGURATION' AND delivery_id LIKE 'qa-%'", STATE);
+    await startWorker(ENTITLEMENT_FIXTURE);
     await loadingJourney(ctx);
     await scopeUnavailableJourney({ ...ctx, github, restart: async () => { await stopWorker(); await startWorker(ENTITLEMENT_FIXTURE); } });
     if (edition.entry?.replaceAll('\\', '/').endsWith('/qa/loading-premium/index.mjs')) await fileReadJourney({ ...ctx, scale: LOADING_SCALE });

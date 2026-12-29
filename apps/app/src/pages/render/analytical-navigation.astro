@@ -7,4 +7,4 @@ import { readViewState } from '../../lib/scope.mjs';
 const url = new URL(Astro.locals.analyticalUrl!);
 const route = analyticalRoute(url.pathname)!;
 ---
-<Nav viewer={Astro.locals.viewer} nav={{ section: route.section, active: null, premium: true }} view={{ state: readViewState(url) }} />
+<Nav viewer={Astro.locals.viewer} nav={{ section: route.section, active: null, premium: true }} view={{ state: readViewState(url) }} selectionPending={Astro.locals.independentFilesChrome} />

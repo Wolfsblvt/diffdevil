@@ -44,7 +44,7 @@ export function createContextCache(now = () => Date.now()) {
  * plans, and repositories with their App standing. Repositories GitHub grants but the App has
  * never recorded appear as `not-recorded`; they are visible, not counted.
  */
-export async function resolveViewer({ reads, actor, store, entitlement, cache, explicitRepositories = [], excludeRepositories = [] }) {
+export async function resolveViewer({ reads, actor, store, entitlement, cache, explicitRepositories = [], excludeRepositories = [], withholdUnconfirmedExplicit = false }) {
   const userId = actor.userId;
   const explicitNames = [...new Set(explicitRepositories)];
   const inventory = cache.get(`installations:${userId}`, () => reads.installations()).then(installations => Promise.all(
@@ -57,7 +57,15 @@ export async function resolveViewer({ reads, actor, store, entitlement, cache, e
     cache.get(`profile:${userId}`, () => reads.profile()),
     inventory,
     // Explicit destinations re-authorise even a cached/listed identity. This read need not wait for discovery.
-    Promise.all(explicitNames.map(fullName => reads.repository(fullName)))
+    Promise.all(explicitNames.map(async fullName => {
+      try { return await reads.repository(fullName); }
+      catch (error) {
+        // A later Files read can return the rendered unavailable view with the independent
+        // inventory. It must never fall back to the old listing for this repository.
+        if (withholdUnconfirmedExplicit) return null;
+        throw error;
+      }
+    }))
   ]);
   const excluded = new Set(excludeRepositories.map(name => name.toLowerCase()));
   let granted = listed.flat().filter(repository => !excluded.has(repository.fullName.toLowerCase()));

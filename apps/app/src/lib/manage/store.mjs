@@ -279,10 +279,12 @@ export class D1ManageStore {
   /** Keep the chooser's shown login current when GitHub reports a rename for the same account id. */
   async renameSetupChooser(accountId, actorId, login) { await this.statement('UPDATE automatic_setup SET actor_login=? WHERE account_id=? AND actor_id=?', login, accountId, actorId).run(); }
   /** The repositories the saved choice held since it was saved (the chooser's authority did not reach them): the count and the newest reason. */
-  async setupHeld(accountId, since) {
-    const row = await this.statement("SELECT COUNT(*) AS held, MAX(at) AS latest FROM administrative_events WHERE account_id=? AND at>=? AND json_extract(detail_json, '$.held')='chooser-authority'", accountId, since).first();
+  async setupHeld(accountId, since, repositoryIds) {
+    const scope = repositoryIds === undefined ? '' : ' AND repository_id IN (SELECT value FROM json_each(?))';
+    const bindings = repositoryIds === undefined ? [] : [JSON.stringify(repositoryIds)];
+    const row = await this.statement(`SELECT COUNT(*) AS held, MAX(at) AS latest FROM administrative_events WHERE account_id=? AND at>=? AND json_extract(detail_json, '$.held')='chooser-authority'${scope}`, accountId, since, ...bindings).first();
     if (!row?.held) return { count: 0, latestAt: null, reason: null };
-    const latest = await this.statement("SELECT reason FROM administrative_events WHERE account_id=? AND at=? AND json_extract(detail_json, '$.held')='chooser-authority' ORDER BY event_id DESC LIMIT 1", accountId, row.latest).first();
+    const latest = await this.statement(`SELECT reason FROM administrative_events WHERE account_id=? AND at=? AND json_extract(detail_json, '$.held')='chooser-authority'${scope} ORDER BY event_id DESC LIMIT 1`, accountId, row.latest, ...bindings).first();
     return { count: row.held, latestAt: row.latest, reason: latest?.reason ?? null };
   }
   async removeAutomaticSetup(accountId, sessionHash) { await this.browserStatement('DELETE FROM automatic_setup WHERE account_id=?', [accountId], sessionHash).run(); }

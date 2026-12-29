@@ -110,6 +110,30 @@ async function enrich(reason = 'enrichment'): Promise<void> {
   try {
     const next = await fragment(url, 'enrichment', controller.signal);
     if (controller.signal.aborted || acquisitionKey(location.href) !== acquisitionKey(url) || !slots.every(slot => slot.isConnected)) return;
+    const replacement = next.querySelector('.a-frame');
+    if (replacement && slots[0].dataset.premiumRegion === 'files-body') {
+      // The fresh Files frame withheld a repository the previous request had seen.
+      // Keep the independent notices and replace every surface that used the earlier grant.
+      const modules = loadFragmentModules(next);
+      const frame = document.querySelector('.a-frame')!;
+      const focused = document.activeElement as HTMLElement | null;
+      const restoreNavigation = preserveNavigation();
+      const notices = frame.querySelector('[data-analytical-notifications]');
+      if (notices) replacement.querySelector('[data-analytical-notifications]')?.replaceWith(notices);
+      frame.replaceWith(replacement);
+      try { await modules; }
+      finally {
+        if (replacement.isConnected) {
+          document.dispatchEvent(new CustomEvent('diffdevil:page'));
+          restoreNavigation();
+          if (focused && !focused.isConnected && document.activeElement === document.body) {
+            const heading = document.querySelector<HTMLElement>('#main h1');
+            heading?.setAttribute('tabindex', '-1'); heading?.focus({ preventScroll: true });
+          }
+        }
+      }
+      return;
+    }
     for (const slot of slots) {
       const fresh = next.querySelector<HTMLElement>(`[data-premium-region="${CSS.escape(slot.dataset.premiumRegion!)}"]`);
       if (!fresh || fresh.dataset.pending) throw new Error('E_ANALYTICAL_READ');

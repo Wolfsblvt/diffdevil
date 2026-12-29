@@ -48,5 +48,9 @@ declare namespace App {
     /** Analytical documents acquire optional chrome independently of their population. */
     deferChrome?: boolean;
     deferPremium?: boolean;
+    /** Files chrome excludes the explicit selection until a data request confirms it. */
+    independentFilesChrome?: boolean;
+    /** A Files data request could not establish the explicit selection's repository access. */
+    filesSelectionWithheld?: boolean;
   }
 }
