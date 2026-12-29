@@ -69,7 +69,7 @@ export function sidebar({ includeFAQ = false } = {}) {
   const destination = page.host === 'docs' ? { slug: page.route === '/' ? 'index' : page.route.slice(1,-1) } : { link: pageUrl(page.key) };
   return children.length ? { label: page.sidebarLabel, ...destination, defaultOpen: page.defaultOpen, items: children.map(item) } : { label: page.sidebarLabel, ...destination };
  }
- return sections.map(section => ({ label: section.toUpperCase(), defaultOpen: section !== 'Reference', items: pages.filter(page => page.section === section && page.parent === null && (includeFAQ || page.key !== 'faq')).map(item) }));
+ return sections.map(section => ({ label: section === 'Use diffdevil' ? 'USE diffdevil' : section.toUpperCase(), defaultOpen: section !== 'Reference', items: pages.filter(page => page.section === section && page.parent === null && (includeFAQ || page.key !== 'faq')).map(item) }));
 }
 export function validateManifest(selected = pages) {
  const ids = new Set(), sources = new Set(), routes = new Set();
