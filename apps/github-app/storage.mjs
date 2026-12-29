@@ -21,7 +21,9 @@ function analyticalExpiry(now, retentionDays, restored) {
 }
 function hasNoProviderEffect(projectionJson) {
   try {
-    const observations = JSON.parse(projectionJson)?.observations;
+    const projection = JSON.parse(projectionJson);
+    if (projection?.providerEffectState === 'not-started') return true;
+    const observations = projection?.observations;
     return Array.isArray(observations) && observations.length > 0
       && observations.every(observation => observation?.request === 'not-needed' && observation?.readback === 'verified');
   } catch { return false; }
@@ -107,15 +109,15 @@ export class D1AppStore {
       this.statement('DELETE FROM execution_leases WHERE repository_id=? AND pull_request=? AND delivery_id=? AND attempt_id=? AND fence=?', envelope.repositoryId, envelope.pullRequest, envelope.deliveryId, lease.attemptId, lease.executionFence),
       this.statement("UPDATE execution_attempts SET completed_at=?, state=?, code=? WHERE attempt_id=? AND state='active'", now, state, result.code ?? result.status ?? state, lease.attemptId),
       this.statement('INSERT INTO operational_results (delivery_id, policy_id, comparison_id, status, effect_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?)', envelope.deliveryId, result.policyId ?? result.repair?.identity?.policyId ?? null, result.comparisonId ?? result.repair?.identity?.comparisonId ?? null, result.status ?? state, result.effectCount ?? 0, now),
-      ...supersededRepairs.map(repairId => this.statement("UPDATE repairs SET state='complete', completed_at=? WHERE repair_id=? AND repair_kind='execution' AND state='open'", now, repairId)),
+      ...supersededRepairs.map(repairId => this.statement("UPDATE repairs SET state='complete', completed_at=? WHERE repair_id=? AND repair_kind IN ('execution', 'effect-reconciliation') AND state='open'", now, repairId)),
       ...(state === 'repair' ? [this.statement(`INSERT INTO repairs (repair_id, repair_kind, repository_id, pull_request, base_sha, head_sha, policy_id, comparison_id, projection_json, state, code, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) ON CONFLICT(repair_id) DO UPDATE SET repair_kind=excluded.repair_kind, repository_id=excluded.repository_id, pull_request=excluded.pull_request, base_sha=excluded.base_sha, head_sha=excluded.head_sha, policy_id=excluded.policy_id, comparison_id=excluded.comparison_id, projection_json=excluded.projection_json, state='open', code=excluded.code, created_at=excluded.created_at`, `delivery:${envelope.deliveryId}`, result.repair?.kind ?? 'execution', envelope.repositoryId, result.repair?.identity?.pullRequest ?? envelope.pullRequest ?? null, result.repair?.identity?.base ?? null, result.repair?.identity?.head ?? null, result.repair?.identity?.policyId ?? null, result.repair?.identity?.comparisonId ?? null, JSON.stringify(result.repair?.projection ?? {}), result.code ?? 'E_APP_EXECUTION', now)] : [])
     ]);
   }
 
-  /** Find only this PR's durable execution repairs whose recorded observations prove no provider request was owed. */
+  /** Find this PR's execution repairs with affirmative pre-effect or complete no-write evidence. */
   async noEffectExecutionRepairs(envelope) {
-    const rows = await this.statement("SELECT repair_id, projection_json FROM repairs WHERE repository_id=? AND pull_request=? AND repair_kind='execution' AND state='open'", envelope.repositoryId, envelope.pullRequest).all();
+    const rows = await this.statement("SELECT repair_id, projection_json FROM repairs WHERE repository_id=? AND pull_request=? AND repair_kind IN ('execution', 'effect-reconciliation') AND state='open'", envelope.repositoryId, envelope.pullRequest).all();
     const repairIds = [];
     for (const row of rows.results ?? []) {
       if (!hasNoProviderEffect(row.projection_json) || !row.repair_id.startsWith('delivery:')) continue;

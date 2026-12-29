@@ -1,4 +1,4 @@
-import { captureAsync, diagnosticOf, fail, unwrap } from '../errors.js';
+import { captureAsync, DiffdevilError, diagnosticOf, fail, unwrap } from '../errors.js';
 import { canonicalJson, deepFreeze } from '../inert.js';
 import { DEFAULT_LIMITS, enforceBytes } from '../limits.js';
 import type { Diagnostic, EffectPlan, PlanTarget, Report, Result } from '../model.js';
@@ -83,7 +83,11 @@ export function applyGitHubPolicy(client: GitHubClient, target: PlanTarget, poli
       const supported = plan.source.kind === 'github-api' || plan.source.kind === 'git' && plan.source.comparison === 'three-dot' && plan.source.baseTip !== undefined;
       if (!supported || plan.source.comparisonId !== expected.comparisonId || plan.source.head !== expected.head || (plan.source.kind === 'git' ? plan.source.baseTip : plan.source.base) !== expected.base) fail('E_PLAN_STALE', 'The analyzed head, base, API host or target no longer matches the current pull request. Reanalyze before applying.', 'apply');
     };
-    await assertCurrent();
+    try { await assertCurrent(); }
+    catch (error) {
+      // This freshness check is before EffectSession exists, so its failure proves this execution attempted no provider writes.
+      throw new DiffdevilError({ ...diagnosticOf(error, 'plan'), phase: 'plan' });
+    }
     const document = explainPolicy(policy).document;
     const heldLabels: string[] = [];
     for (const entry of plan.held) {

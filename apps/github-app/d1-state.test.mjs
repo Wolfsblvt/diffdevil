@@ -5,6 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { Miniflare } from 'miniflare';
+import { createGitHubAppWorker } from './app.mjs';
+import { APP_QUEUE_KIND, APP_QUEUE_VERSION } from './contracts.mjs';
 import { D1AppStore } from './storage.mjs';
 import { createAdmissionService } from './admission.mjs';
 import { DEFAULT_SIZE_POLICY, readConfigurationExport, resolveEffectivePolicy } from './configuration.mjs';
@@ -41,7 +43,7 @@ test('a failed migration fixture releases its local runtime and preserves the fi
 
 test('a trusted closed PR settles only its durable no-effect execution repairs', async () => {
   const clock = { value: '2026-09-17T00:00:00.000Z' };
-  const fixture = await localStore(clock, ['prior-no-effect', 'prior-unknown-effect', 'prior-missing-observations', 'prior-history', 'open-pr-repair', 'open-event', 'close-event']);
+  const fixture = await localStore(clock, ['prior-no-effect', 'prior-pre-effect', 'prior-unknown-effect', 'prior-missing-observations', 'prior-history', 'open-pr-repair', 'open-event', 'close-event']);
   try {
     const { database, store } = fixture;
     async function finishRepair(deliveryId, repairKind, observations, pullRequest = 42) {
@@ -50,7 +52,9 @@ test('a trusted closed PR settles only its durable no-effect execution repairs',
       const lease = await store.claimExecution(envelope, delivery);
       await store.finish(envelope, lease, 'repair', { code: 'E_PLAN_STALE', repair: { kind: repairKind, projection: observations === undefined ? {} : { observations } } });
     }
-    await finishRepair('prior-no-effect', 'execution', [{ kind: 'label.select', outcome: 'unchanged', request: 'not-needed', readback: 'verified' }]);
+    await finishRepair('prior-no-effect', 'effect-reconciliation', [{ kind: 'label.select', outcome: 'unchanged', request: 'not-needed', readback: 'verified' }]);
+    await finishRepair('prior-pre-effect', 'execution', undefined);
+    await database.prepare("UPDATE repairs SET projection_json=? WHERE repair_id='delivery:prior-pre-effect'").bind(JSON.stringify({ providerEffectState: 'not-started', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'plan' }] })).run();
     await finishRepair('prior-unknown-effect', 'effect-reconciliation', [{ kind: 'label.add', request: 'accepted', readback: 'unknown' }]);
     await finishRepair('prior-missing-observations', 'execution', undefined);
     await finishRepair('prior-history', 'history-publication', [], 42);
@@ -68,6 +72,7 @@ test('a trusted closed PR settles only its durable no-effect execution repairs',
 
     const states = Object.fromEntries((await database.prepare('SELECT repair_id, state FROM repairs').all()).results.map(row => [row.repair_id, row.state]));
     assert.equal(states['delivery:prior-no-effect'], 'complete');
+    assert.equal(states['delivery:prior-pre-effect'], 'complete', 'an exact pre-effect plan exit remains affirmative without an observation list');
     assert.equal(states['delivery:prior-unknown-effect'], 'open');
     assert.equal(states['delivery:prior-missing-observations'], 'open', 'an absent observation list is not proof that no effect was attempted');
     assert.equal(states['delivery:prior-history'], 'open');
@@ -75,6 +80,26 @@ test('a trusted closed PR settles only its durable no-effect execution repairs',
     assert.equal((await database.prepare("SELECT code FROM repairs WHERE repair_id='delivery:prior-no-effect'").first()).code, 'E_PLAN_STALE', 'the original repair reason remains available');
     assert.deepEqual(JSON.parse((await database.prepare("SELECT projection_json FROM repairs WHERE repair_id='delivery:prior-unknown-effect'").first()).projection_json).observations,
       [{ kind: 'label.add', request: 'accepted', readback: 'unknown' }], 'owed effect observations remain available');
+  } finally { await fixture.runtime.dispose(); }
+});
+
+test('the App persists pre-effect freshness evidence before a later close settles the repair', async () => {
+  const clock = { value: '2026-09-17T00:00:00.000Z' };
+  const fixture = await localStore(clock, ['stale-attempt', 'close-attempt']);
+  try {
+    const worker = createGitHubAppWorker({ store: fixture.store, async execute(envelope) {
+      if (envelope.action === 'closed') throw Object.assign(new Error('closed'), { code: 'E_PULL_REQUEST_CLOSED', trustedPullRequestState: 'closed' });
+      throw Object.assign(new Error('stale base'), { code: 'E_POLICY_STALE', diagnostics: [{ code: 'E_POLICY_STALE', phase: 'plan' }] });
+    } });
+    async function run(deliveryId, action) {
+      const body = { kind: APP_QUEUE_KIND, version: APP_QUEUE_VERSION, type: 'pull-request', event: 'pull_request', action, installationId: 9, repositoryId: 17, pullRequest: 42, deliveryId, receivedAt: clock.value };
+      await worker.queue({ messages: [{ id: deliveryId, body, ack() {}, retry() {} }] }, {});
+    }
+    await run('stale-delivery', 'synchronize');
+    const projectionJson = (await fixture.database.prepare("SELECT projection_json FROM repairs WHERE repair_id='delivery:stale-delivery'").first()).projection_json;
+    assert.equal(JSON.parse(projectionJson).providerEffectState, 'not-started');
+    await run('closed-delivery', 'closed');
+    assert.equal((await fixture.database.prepare("SELECT state FROM repairs WHERE repair_id='delivery:stale-delivery'").first()).state, 'complete');
   } finally { await fixture.runtime.dispose(); }
 });
 

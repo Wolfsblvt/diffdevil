@@ -77,7 +77,8 @@ function repairProjection(error) {
     : undefined;
   // Any attempted provider write makes this an effect reconciliation: its acknowledgement and readback must be re-read.
   const attempted = observations.some(value => value.request !== 'not-needed');
-  return { kind: errorCode(error) === 'E_CHECK_PUBLICATION' ? 'check-publication' : errorCode(error) === 'E_EFFECT_INCOMPLETE' || attempted ? 'effect-reconciliation' : 'execution', identity, projection: { code: stable(errorCode(error), 'E_APP_EXECUTION'), diagnostics, observations } };
+  const preEffectExit = diagnostics.some(diagnostic => diagnostic.phase === 'plan' && ['E_PLAN_STALE', 'E_POLICY_STALE'].includes(diagnostic.code));
+  return { kind: errorCode(error) === 'E_CHECK_PUBLICATION' ? 'check-publication' : errorCode(error) === 'E_EFFECT_INCOMPLETE' || attempted ? 'effect-reconciliation' : 'execution', identity, projection: { code: stable(errorCode(error), 'E_APP_EXECUTION'), diagnostics, observations, ...(preEffectExit ? { providerEffectState: 'not-started' } : {}) } };
 }
 
 function installationToken(value) {
