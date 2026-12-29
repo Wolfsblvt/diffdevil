@@ -569,6 +569,63 @@ test('independent request runtimes rotate a one-use grant once and preserve both
   } finally { release(); first.cache.clear(); second.cache.clear(); }
 });
 
+test('a slow renewal can still commit after readers have been offered sign-in', async () => {
+  const { env, clock } = await fixture();
+  const userId = 8126;
+  const github = createFakeGitHub({ user: { ...USER, id: userId } });
+  let time = clock.value;
+  const now = () => time;
+  const app = createAppRuntime(env, { fetch: github.fetch, now });
+  const store = new D1AuthorizationStore(env.APP_DB, { now });
+  const { cookie } = await signIn(app);
+  const original = await store.authorization(userId);
+  const claim = `${now()}/${'a'.repeat(43)}`;
+  assert.ok(await store.claimAuthorizationRefresh(userId, original.protected_material, claim));
+  const calls = github.calls.length;
+  await assert.rejects(app.auth.authenticate(cookie), { code: 'E_AUTH_REFRESH_PENDING' });
+  time = new Date(Date.parse(time) + 60_000).toISOString();
+  await assert.rejects(app.auth.authenticate(cookie), { code: 'E_AUTH_REFRESH_INTERRUPTED' });
+  assert.equal(github.calls.length, calls);
+  assert.deepEqual(await store.authorization(userId), { ...original, refresh_claim: claim });
+  const protector = createProtector({ secret: env.APP_SEAL_KEY });
+  const replacement = await protector.seal(await protector.open(original.protected_material));
+  assert.ok(await store.refreshAuthorization(userId, original.protected_material, replacement, original.expires_at, claim));
+  assert.equal((await app.auth.authenticate(cookie)).userId, userId);
+});
+
+test('a stranded renewal asks for sign-in and a fresh GitHub grant restores personal Pro reads', async () => {
+  const { env, clock } = await fixture();
+  const userId = 8125;
+  const github = createFakeGitHub({ user: { ...USER, id: userId } });
+  const now = () => clock.value;
+  const compose = () => createAppRuntime({ ...env, APP_PERSONAL_PRO_GITHUB_USER_ID: String(userId) }, { fetch: github.fetch, now });
+  const store = new D1AuthorizationStore(env.APP_DB, { now });
+  const app = compose();
+  const { cookie } = await signIn(app);
+  const original = await store.authorization(userId);
+  const request = new Request(`${ORIGIN}/files`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } });
+  // A worker disappeared after claiming the grant. The 0017 format carried only an opaque ID.
+  assert.ok(await store.claimAuthorizationRefresh(userId, original.protected_material, 'a'.repeat(43)));
+  const calls = github.calls.length;
+  assert.equal((await openSession(request, compose())).refusal, 'E_AUTH_REFRESH_INTERRUPTED');
+  const worker = createGitHubAppWorker({ authorization: app.auth });
+  const response = await worker.fetch(new Request(`${ORIGIN}/api/analytics`, { headers: request.headers }), {});
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), { code: 'E_AUTH_REFRESH_INTERRUPTED' });
+  assert.equal(github.calls.length, calls);
+  assert.equal((await store.authorization(userId)).revoked_at, null);
+  assert.equal(await openAnalyticalShell(request, app, cookieValue, SESSION_COOKIE), null);
+
+  const { cookie: fresh } = await signIn(app);
+  assert.equal((await store.authorization(userId)).refresh_claim, null);
+  const session = await openSession(request, compose());
+  assert.equal(session.actor.userId, userId, 'the other browser session can use the replacement grant');
+  assert.equal((await app.entitlement.viewerAccess(session.actor)).personalPro, true);
+  assert.equal((await app.auth.authenticate(fresh)).userId, userId);
+  assert.ok((await session.reads.installations()).length > 0);
+});
+
 test('real GitHub verification uncertainty preserves sealed grants and sessions in D1 while invalidation and disconnect still retire them', async () => {
   const { env, clock } = await fixture();
   const userId = 8123;
@@ -617,7 +674,10 @@ test('real GitHub verification uncertainty preserves sealed grants and sessions 
     let beforeRefresh = await store.authorization(userId), refreshSessions = await sessions();
     for (const answer of [...unavailable, () => Response.json({ error: 'incorrect_client_credentials' }), () => Response.json({ error: 'unknown_oauth_error' })]) {
       github.state.refreshResponse = answer;
-      await assert.rejects(app.auth.authenticate(cookie), { code: 'E_AUTHORIZATION_UNAVAILABLE' });
+      await assert.rejects(app.auth.authenticate(cookie), { code: 'E_AUTH_REFRESH_INTERRUPTED' });
+      const calls = github.calls.length;
+      await assert.rejects(app.auth.authenticate(cookie), { code: 'E_AUTH_REFRESH_INTERRUPTED' });
+      assert.equal(github.calls.length, calls, 'another request cannot replay the uncertain exchange');
       const uncertain = await store.authorization(userId);
       assert.equal(uncertain.protected_material, beforeRefresh.protected_material);
       assert.equal(uncertain.revoked_at, null);

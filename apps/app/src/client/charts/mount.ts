@@ -10,6 +10,7 @@ import { Frame, type Recipe } from './frame';
 import { RECIPES } from './recipes';
 import { mountHero } from './hero';
 import { preserveNavigation } from '../navigation-state';
+import { requireAnalyticalResponse } from '../../lib/analytical-request.mjs';
 import { readoutOf, readoutHtml, tableOf, tableHtml, teachOf } from '../../lib/charts/readout.mjs';
 
 declare global { interface Window { __diffdevilCharts?: { mounted: string[]; timings: { id: string; ms: number }[]; cloud: () => unknown } } }
@@ -99,13 +100,13 @@ export async function swapTo(url: string, { reason }: { reason: 'period' | 'buck
   try {
     const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': 'page' }, signal: controller.signal });
     if (response.redirected && new URL(response.url).pathname === '/sign-in') { location.href = response.url; return false; }
-    // A 404 can carry the authorised, useful not-found/Free state of a detail page.
-    if (!response.ok && response.status !== 404) throw new Error('E_ANALYTICAL_READ');
+    requireAnalyticalResponse(response);
     html = await response.text();
   } catch (error) {
     if (!controller.signal.aborted) {
       document.body.classList.remove('is-drawing', 'is-leaving');
-      document.dispatchEvent(new CustomEvent('diffdevil:load-failed', { detail: { url, reason } }));
+      const renewalPending = error instanceof Error && error.message === 'E_AUTH_REFRESH_PENDING';
+      document.dispatchEvent(new CustomEvent('diffdevil:load-failed', { detail: { url, reason, renewalPending } }));
     }
     return false;
   }

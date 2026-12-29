@@ -63,6 +63,7 @@ export const SIGN_IN_MESSAGES = Object.freeze({
   'E_AUTH_CODE': 'GitHub returned without a code. Start again.',
   'E_AUTH_DESTINATION': 'The App could not build a valid GitHub sign-in destination. This is a configuration problem on the App side.',
   'E_SESSION_UNAVAILABLE': 'Your session ended. Sign in again to continue.',
+  'E_AUTH_REFRESH_INTERRUPTED': 'We couldn’t confirm that GitHub access was renewed. Sign in again to continue.',
   'E_AUTHORIZATION_UNAVAILABLE': 'GitHub no longer confirms your authorization. Sign in again to continue.',
   'E_FUNDING_DISCONNECTED': 'Your GitHub funding connection is disconnected, which also ended this browser\'s session. You can sign in and read everything; diffdevil can\'t confirm you administer the organisations you fund until you reconnect from Manage \u2192 Account.',
   'E_SIGNED_OUT_EVERYWHERE': 'Signed out everywhere. Every browser session of your account ended.',

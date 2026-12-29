@@ -14,7 +14,11 @@ The six analytical destinations first return the protected shell and navigation 
 No provider-derived repository name, plan or measurement is included in that generic shell. Navigation then reads
 the current viewer independently of the analytical population. Every acquisition opens the current authorization again; HTML fragments
 are private and not cached. Common analytical panels can finish before premium file regions and optional Manage
-notifications. A failed read stays in its region with a keyboard-operable retry and explicit unavailable standing.
+notifications. A temporary read failure stays in its region with a keyboard-operable retry and explicit unavailable standing.
+While GitHub access is being renewed, the page, repository list and file-history regions explain the wait
+beside their retry controls. A view change keeps the previous view visible until the new one can load.
+When GitHub access needs a fresh sign-in, the document opens the sign-in page and independent repository or
+file-history reads offer **Sign in again** in place of Retry.
 Late replies cannot replace a newer selected scope or period. With JavaScript disabled, the shell links to the complete
 server-rendered document using `render=document`. The signed-in Files navigation and notifications use the
 ordinary viewer inventory. They can finish while the explicit repository lookup is pending. The initial Files
@@ -111,12 +115,19 @@ With the same public extension fixture build, `node apps/app/qa/run.mjs --files-
 failure and keyboard retry, no extra analytical request for a local edit, and rejection of a superseded population.
 It models the private controller's URL effect; it does not qualify that controller's input, filtering or focus behavior.
 
-Migration `0017_authorization-refresh.sql` adds the per-grant claim used before a one-use provider rotation. Other
-request runtimes re-read the committed winner with bounded backoff; pending/unknown rotation withholds data without
-revoking sessions. An interrupted rotation is never taken over by a timer: the provider may already have consumed the
-old token. A fresh verified sign-in replaces that uncertain grant. Explicit provider invalidation and account/service
-disconnect still retire the grant and sessions. Source tests apply this migration only to disposable local D1; a live
-migration remains an independently authorized deployment operation.
+Migration `0017_authorization-refresh.sql` adds the per-grant claim used before a one-use provider rotation. New claims
+include their start time. Other requests wait up to five seconds for the committed replacement. A recent claim still
+pending then allows a later read. An older opaque claim has no timestamp, so an unresolved wait leads to sign-in.
+When a worker loses the answer it marks its own claim interrupted. If the worker disappears, readers offer sign-in
+after one minute without a replacement. That interval affects recovery advice only. A late winner can still commit
+against its exact claim. The claim stays occupied because GitHub may already have consumed the one-use token.
+
+A fresh verified sign-in replaces the uncertain grant. Existing sessions remain valid through the interruption.
+Explicit provider invalidation and account/service disconnect still retire the grant and sessions. This uses the
+existing column. The local D1 tests cover concurrent readers, ambiguous answers and recovery. The `--loading`
+browser journey holds one renewal through the concurrent wait, then retries the page and repository list
+after the replacement commits. It also exercises the stranded repository list, Files and Pull requests through
+sign-in and back. With the public extension fixture it checks interruption during file-history enrichment.
 
 ## Inspect and admit a repository
 

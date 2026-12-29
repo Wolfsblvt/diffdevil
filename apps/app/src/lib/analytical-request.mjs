@@ -2,6 +2,16 @@
 /** The six analytical destinations share one protected, progressively acquired document. */
 import { describeScope, readViewState } from './scope.mjs';
 
+export const renewalPendingMessage = 'GitHub access is still being renewed. Try again shortly.';
+
+/** Both document swaps and independent reads accept an authorized 404 with useful HTML. */
+export function requireAnalyticalResponse(response) {
+  if (response.status === 503 && response.headers.get('x-diffdevil-refusal') === 'E_AUTH_REFRESH_PENDING') {
+    throw new Error('E_AUTH_REFRESH_PENDING');
+  }
+  if (response.redirected || (!response.ok && response.status !== 404)) throw new Error('E_ANALYTICAL_READ');
+}
+
 /** Only names actually selected by a supported analytical URL; no namespace or All-repository discovery. */
 export function analyticalRepositoryNames(url) {
   if (!analyticalRoute(url.pathname) && url.pathname !== '/api/policy-lab') return [];
