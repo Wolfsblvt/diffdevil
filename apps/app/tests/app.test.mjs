@@ -78,6 +78,27 @@ test('the sign-in journey issues an opaque session, refuses foreign posts and si
   assert.equal((await openSession(request, app)).refusal, 'E_SESSION_UNAVAILABLE');
 });
 
+test('repository standing reads the latest delivery as one observation and leaves missing deliveries unknown', async () => {
+  const { app: compose, env } = await fixture();
+  const app = compose();
+  const deliveries = [
+    ['standing-latest', 1001, 'complete', '2026-10-19T00:00:00.000Z', null],
+    ['standing-older', 1001, 'terminal', '2026-10-18T00:00:00.000Z', 'E_APP_POLICY'],
+    ['standing-other', 1002, 'terminal', '2026-10-20T00:00:00.000Z', 'E_APP_POLICY']
+  ];
+  try {
+    await env.APP_DB.batch(deliveries.map(values => env.APP_DB.prepare(
+      'INSERT INTO deliveries (delivery_id, installation_id, repository_id, state, received_at, code) VALUES (?, 9, ?, ?, ?, ?)'
+    ).bind(...values)));
+    const standings = await app.store.repositoryStandings([1001, 1002, 1007]);
+    assert.deepEqual(standings.get(1001).lastDelivery, { code: null, state: 'complete', at: deliveries[0][3] });
+    assert.deepEqual(standings.get(1002).lastDelivery, { code: 'E_APP_POLICY', state: 'terminal', at: deliveries[2][3] });
+    assert.equal(standings.get(1007).lastDelivery, null);
+  } finally {
+    await env.APP_DB.prepare('DELETE FROM deliveries WHERE delivery_id IN (?, ?, ?)').bind(...deliveries.map(([id]) => id)).run();
+  }
+});
+
 test('the viewer sees GitHub-reachable repositories with their App standing and server-selected namespace plans', async () => {
   const { app: compose } = await fixture();
   const free = compose();
