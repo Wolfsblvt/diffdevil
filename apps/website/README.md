@@ -34,8 +34,8 @@ The [manual toolchain](../manual/README.md#build-and-inspect) needs its selected
 source dependency and first online preparation; an offline run must have that exact
 prepared dependency graph. It does not silently replace the shared package.
 
-`npm run website:dev` serves the product site locally. `website:preview` previews
-already-built files on the local machine; neither command publishes a remote preview.
+`npm run website:dev` serves the product site at `http://127.0.0.1:4321/` by default.
+`website:preview` serves already-built files on the local machine. Both commands run locally.
 `qa:website` operates the built product and a loopback Playground API with a fake
 GitHub boundary. The manual and FAQ suites exercise their actual emitted handlers,
 canonical origins, search, accessibility and fragment behavior. Results describe

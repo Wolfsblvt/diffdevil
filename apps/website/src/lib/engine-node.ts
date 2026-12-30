@@ -1,27 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Build-time access to the shared engine and the repository-owned specimens. Runs in
- * Node during `astro build`; the numbers on static surfaces are computed here from the
- * same engine the CLI ships, never typed into copy.
+ * Node-side access to the shared engine and repository-owned specimens. Rendered
+ * measurements come from the same engine the CLI ships.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { analyzeDiff, readReport } from '@wolfsblvt/diffdevil/core';
-import type { Report, NumericMeasurement } from '@wolfsblvt/diffdevil/core';
-import { compilePolicy, createPlan, evaluatePolicy, explainPolicy, readPolicyYaml } from '@wolfsblvt/diffdevil/policy';
-import type { CompiledPolicy, PolicyResult } from '@wolfsblvt/diffdevil/policy';
-import { formatReport } from '@wolfsblvt/diffdevil/format';
-import { unwrap } from '@wolfsblvt/diffdevil/errors';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  analyzeDiff, readReport, compilePolicy, createPlan, evaluatePolicy, explainPolicy, readPolicyYaml, formatReport, unwrap,
+  type Report, type NumericMeasurement, type CompiledPolicy, type PolicyResult,
+} from '@wolfsblvt/diffdevil';
+import { repositoryRoot } from './repository-root';
 
-/**
- * Astro bundles server code under the output directory, so `import.meta.url` cannot
- * locate the checkout. The build runs from the repository root (`npm run …`), and the
- * anchor is verified rather than assumed.
- */
-export const repositoryRoot = resolve(process.env.DIFFDEVIL_REPOSITORY_ROOT ?? process.cwd());
-if (!existsSync(join(repositoryRoot, 'package.json')) || !existsSync(join(repositoryRoot, 'docs/examples/diffs/review.diff'))) {
-  throw new Error(`The website build must run from the diffdevil repository root; ${repositoryRoot} is not it.`);
-}
+export { repositoryRoot };
 export function readRepositoryFile(relative: string): string {
   return readFileSync(join(repositoryRoot, relative), 'utf8');
 }

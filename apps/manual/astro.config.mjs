@@ -5,7 +5,6 @@ import starlightWorks from '@wolfsblvt/starlight-works';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { sidebar, origins } from './manifest.mjs';
-import { engineAliases } from '../website/engine-aliases.mjs';
 import { themeScript } from '../website/src/lib/theme-script.mjs';
 import { diffdevilSyntax } from '../website/src/lib/shiki-theme.ts';
 const root = fileURLToPath(new URL('../../',import.meta.url));
@@ -33,7 +32,7 @@ export default defineConfig({
  })],
  markdown:{shikiConfig:{theme:diffdevilSyntax}},
  vite:{
-  resolve:{alias:engineAliases},server:{fs:{allow:[root]}},
+  server:{fs:{allow:[root]}},
   // Prerender output lives outside the isolated manual graph. Bundle Starlight's
   // YAML parser instead of resolving an unrelated root-toolchain copy at runtime.
   environments:{prerender:{resolve:{noExternal:['js-yaml']}}},
