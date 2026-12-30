@@ -11,6 +11,7 @@ import { premium } from './premium/index.mjs';
 import { openSession, pageHeaders, securityHeaders, cookieValue, SESSION_COOKIE } from './lib/routes.mjs';
 import { resolveViewer } from './lib/viewer.mjs';
 import { analyticalRoute, analyticalRepositoryNames, openAnalyticalShell, renewalPendingMessage } from './lib/analytical-request.mjs';
+import { createRequestTiming } from './lib/request-timing.mjs';
 
 const PUBLIC = [/^\/sign-in$/u, /^\/auth\//u, /^\/health\//u, /^\/fragments\//u];
 
@@ -32,11 +33,23 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return response;
   }
   const analytical = analyticalRoute(pathname);
-  const render = context.request.headers.get('x-diffdevil-render') ?? (context.url.searchParams.get('render') === 'document' ? 'page' : null);
+  const fragment = context.request.headers.get('x-diffdevil-render');
+  const render = fragment ?? (context.url.searchParams.get('render') === 'document' ? 'page' : null);
+  const origin = context.request.headers.get('origin');
+  const timing = analytical && pathname !== '/policy-lab' && (fragment === 'page' || fragment === 'enrichment')
+    && context.request.method === 'GET' && context.request.headers.get('sec-fetch-site') === 'same-origin'
+    && (origin === null || origin === context.url.origin) ? createRequestTiming() : undefined;
+  async function renderResponse(render: () => Promise<Response>) {
+    if (!timing) return render();
+    const response = await timing.measure('response', render);
+    const header = response.status === 200 ? timing.header() : '';
+    if (header) response.headers.set('Server-Timing', header);
+    return response;
+  }
   const isPublic = PUBLIC.some(pattern => pattern.test(pathname));
   let configurationProblem: string | undefined;
   // The Worker environment is read lazily: the header fragment prerenders in Node, where the cloudflare module does not exist.
-  try { const { env } = await import('cloudflare:workers'); context.locals.app = createAppRuntime(env as unknown as Env, { premium }); }
+  try { const { env } = await import('cloudflare:workers'); context.locals.app = createAppRuntime(env as unknown as Env, { premium, timing }); }
   catch (error) { configurationProblem = error instanceof Error ? error.message : 'unknown configuration problem'; }
   context.locals.configurationProblem = configurationProblem;
   const entranceRequest = pathname === '/' && !context.request.headers.has('x-diffdevil-render');
@@ -61,7 +74,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
       context.locals.deferChrome = true;
       return context.rewrite(`/render/analytical-shell${context.url.search}`);
     }
-    const opened = await openSession(context.request, runtime);
+    const authenticate = () => openSession(context.request, runtime);
+    const opened = await (timing ? timing.measure('access', authenticate) : authenticate());
     if ('refusal' in opened) {
       if (opened.refusal === 'E_AUTH_REFRESH_PENDING') {
         return new Response(renewalPendingMessage, {
@@ -77,19 +91,22 @@ export const onRequest = defineMiddleware(async (context, next) => {
     const independentFilesChrome = explicitFiles && (render === 'navigation' || render === 'notifications');
     const filesEnrichment = explicitFiles && render === 'enrichment';
     context.locals.independentFilesChrome = independentFilesChrome;
-    try { context.locals.viewer = await resolveViewer({ reads: opened.reads, actor: opened.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache,
+    const readViewer = () => resolveViewer({ reads: opened.reads, actor: opened.actor, store: runtime.store, entitlement: runtime.entitlement, cache: runtime.cache,
       // Only a fresh data response can add the explicit selection to the independent inventory.
       explicitRepositories: independentFilesChrome ? [] : explicitRepositories,
       excludeRepositories: independentFilesChrome ? explicitRepositories : [],
-      withholdUnconfirmedExplicit: filesEnrichment }); }
+      withholdUnconfirmedExplicit: filesEnrichment });
+    try { context.locals.viewer = await (timing ? timing.measure('access', readViewer) : readViewer()); }
     catch (error) {
       const code = (error as { code?: string })?.code === 'E_GITHUB_RATE_LIMIT' ? 'E_GITHUB_RATE_LIMIT' : 'E_PROVIDER_UNAVAILABLE';
       if (analytical) return new Response('Current repository access could not be read. Retry this view.', { status: 503, headers: pageHeaders(runtime) });
       return context.redirect(`/sign-in?reason=${encodeURIComponent(code)}`, 303);
     }
     if (analytical) {
-      const selectionWithheld = explicitFiles && !independentFilesChrome && explicitRepositories.some(name => !context.locals.viewer.repositories
+      const missingExplicit = explicitRepositories.some(name => !context.locals.viewer.repositories
         .some((repository: { fullName: string }) => repository.fullName.toLowerCase() === name.toLowerCase()));
+      const selectionWithheld = explicitFiles && !independentFilesChrome && missingExplicit;
+      if (missingExplicit) timing?.omit();
       context.locals.filesSelectionWithheld = selectionWithheld;
       context.locals.analyticalUrl = context.url.href;
       context.locals.deferChrome = context.url.searchParams.get('render') !== 'document';
@@ -101,10 +118,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
       if (render === 'navigation' || render === 'notifications') return context.rewrite(`/render/analytical-${render}${context.url.search}`);
       // A late refusal must replace the common scope as well as the premium body. Reuse
       // the normal Files document with this request's freshly resolved, narrower viewer.
-      if (render === 'enrichment' && !selectionWithheld) return context.rewrite(`/render/analytical-premium${context.url.search}`);
+      if (render === 'enrichment' && !selectionWithheld) return renderResponse(() => context.rewrite(`/render/analytical-premium${context.url.search}`));
     }
   }
-  const response = await next();
+  const response = await renderResponse(next);
   for (const [name, value] of Object.entries(pathname.startsWith('/auth/') || pathname.startsWith('/health/') ? securityHeaders() : pageHeaders(context.locals.app))) response.headers.set(name, value);
   return response;
 });

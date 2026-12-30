@@ -40,6 +40,19 @@ Aggregate reads can resolve up to four repositories' current policies at once pe
 the trusted default-branch chain and the response keeps the selected repository order. A refused policy read leaves
 retained measurements visible with the unavailable-policy notice.
 
+For signed-in same-origin page-data and enrichment GETs, the private response can include `Server-Timing`.
+In Chromium, open Network, select the page-data or enrichment request, and read its Timing tab.
+Compare `access` (session and viewer resolution) and `response` (view loading through response headers).
+`policy` spans current-policy resolution, from local settings through the trusted GitHub read and compilation.
+`github` covers the App's GitHub fetches through response headers, and `d1` covers App D1 statements and batches.
+Each name counts elapsed time with at least one operation in flight, so parallel operations in that stage count
+once. Stages overlap: a D1 statement or GitHub fetch can contribute to `policy`, `access` or `response`.
+Compare the values individually and alongside browser first-byte time. An unexercised stage is omitted.
+The [Workers clock advances at I/O boundaries in production](https://developers.cloudflare.com/workers/runtime-apis/performance/).
+The response span can identify time through header construction. CPU-only rendering and response-body delivery
+require separate evidence. The header carries only fixed names and integer milliseconds. It is absent from the
+anonymous shell, unrelated routes, refused or unavailable reads and cross-origin requests.
+
 A 200 shell establishes only a valid local session and a rendered frame. It does not establish provider, plan or
 analytical health. An inaccessible detail returns 404 from its independently authorized data read and renders the
 existing not-found state; the generic document itself contains no protected detail.

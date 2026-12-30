@@ -24,6 +24,7 @@ import { createAnalytics } from './analytics.mjs';
 import { createLocator } from './locator.mjs';
 import { createContextCache } from './viewer.mjs';
 import { createAnalyticalCache } from '../../../github-app/analytical-cache.mjs';
+import { timedDatabase } from './request-timing.mjs';
 import { D1ManageStore } from './manage/store.mjs';
 import { closeLocalAccount } from './manage/account-closure.mjs';
 import { readAllowances } from './manage/allowances.mjs';
@@ -59,8 +60,10 @@ export function readOrigin(value) {
  * `premium` is the build's composed extension (src/premium/registry.mjs); absent, this is the Community runtime. Its
  * `brief` part is the premium PR-brief provider the admission preview joins, or null.
  */
-export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium = COMMUNITY } = {}) {
+export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium = COMMUNITY, timing } = {}) {
   if (!env?.APP_DB) throw new TypeError('The App needs the APP_DB D1 binding.');
+  const database = timing ? timedDatabase(env.APP_DB, timing) : env.APP_DB;
+  const githubFetch = timing ? (...args) => timing.measure('github', () => fetch(...args)) : fetch;
   const { origin, loopback } = readOrigin(required(env, 'APP_ORIGIN'));
   const sessionDays = Number(env.APP_SESSION_DAYS ?? DEFAULT_SESSION_DAYS);
   if (!Number.isSafeInteger(sessionDays) || sessionDays < 1 || sessionDays > 365) throw new TypeError('APP_SESSION_DAYS must be a whole number of days between 1 and 365.');
@@ -69,28 +72,28 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   const installationAccounts = stagingInstallationAccounts(env);
   // A local qualification deployment already routes user reads to its loopback GitHub double. Keep installation
   // policy reads on that same double; never redirect an installation credential on a deployed HTTPS App.
-  let installationFetch = fetch;
+  let installationFetch = githubFetch;
   if (loopback && env.GITHUB_API_BASE) {
     const testApi = new URL(env.GITHUB_API_BASE);
     if (testApi.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(testApi.hostname)) {
       installationFetch = (input, init) => {
         const url = new URL(String(input));
-        return fetch(url.origin === 'https://api.github.com' ? `${testApi.origin}${url.pathname}${url.search}` : input, init);
+        return githubFetch(url.origin === 'https://api.github.com' ? `${testApi.origin}${url.pathname}${url.search}` : input, init);
       };
     }
   }
-  const appStore = new D1AppStore(env.APP_DB, { now: clock, installationAccounts });
+  const appStore = new D1AppStore(database, { now: clock, installationAccounts });
   const personalProUserId = readPersonalProUserId(env.APP_PERSONAL_PRO_GITHUB_USER_ID);
-  const authStore = new D1AuthorizationStore(env.APP_DB, { now: clock, personalProUserId });
-  const commercialStore = new D1CommercialStore(env.APP_DB, { now: clock });
-  const store = new D1AppReadStore(env.APP_DB, { now: clock });
+  const authStore = new D1AuthorizationStore(database, { now: clock, personalProUserId });
+  const commercialStore = new D1CommercialStore(database, { now: clock });
+  const store = new D1AppReadStore(database, { now: clock });
   const sealKey = required(env, 'APP_SEAL_KEY');
   const protector = createProtector({ secret: sealKey });
   const locator = createLocator({ secret: sealKey });
   const provider = createGitHubUserProvider({
     clientId: required(env, 'GITHUB_OAUTH_CLIENT_ID'), clientSecret: required(env, 'GITHUB_OAUTH_CLIENT_SECRET'), callbackUrl,
     ...(env.GITHUB_API_BASE ? { apiBase: env.GITHUB_API_BASE } : {}), ...(env.GITHUB_OAUTH_BASE ? { oauthBase: env.GITHUB_OAUTH_BASE } : {}),
-    fetch, now: () => Date.parse(clock()), installationAccounts, installationAdmitted: id => appStore.installationAdmitted(id),
+    fetch: githubFetch, now: () => Date.parse(clock()), installationAccounts, installationAdmitted: id => appStore.installationAdmitted(id),
     repositoryIdentity: id => authStore.repositoryIdentity(id)
   });
   // Entitlement is read lazily: the brief preview needs the plan funding the repository, composed further below.
@@ -108,8 +111,9 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   // The namespace a subscription may fund is the installation's numeric GitHub account, recorded from webhook identities.
   const namespaceOf = async ({ repositoryId }) => { try { return await commercialStore.repositoryNamespace(repositoryId); } catch { return undefined; } };
   // Defaults are adopted and Business revisions are published into repository settings.
-  const policies = createPolicyReader(appStore, { repositoryIdentity: id => authStore.repositoryIdentity(id),
+  const policyReader = createPolicyReader(appStore, { repositoryIdentity: id => authStore.repositoryIdentity(id),
     resolvePolicy: createPolicyResolver(env, { fetch: installationFetch }) });
+  const policies = timing ? { current: input => timing.measure('policy', () => policyReader.current(input)) } : policyReader;
   // The authorization service is composed first so the commercial consumer and the analytics route can share it.
   let auth;
   // The consumer also observes a funder's authority without a session and carries the Account page's disconnect and reconnect.
@@ -125,7 +129,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
     try { commercial = createCommercialFixture(readCommercialFixture(env.APP_COMMERCIAL_FIXTURE), { authorization: authorizationRef, namespaceOf, allowedOrigins, origin, now: clock }); commercialSource = 'fixture'; }
     catch { commercial = undefined; }
   }
-  const manage = new D1ManageStore(env.APP_DB, { now: clock });
+  const manage = new D1ManageStore(database, { now: clock });
   entitlement = createEntitlement({ commercial, namespaceOf, repositoryIdentity: id => authStore.repositoryIdentity(id),
     personalProUserId, organisationConnection: id => manage.freeConnectionOf(id),
     observeOrganisationAuthority: authorizationRef.observeOrganisationAuthority, fixture: env.APP_ENTITLEMENT_FIXTURE, loopback });
@@ -133,9 +137,9 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   const allowances = readAllowances(env.APP_PLAN_ALLOWANCES, { hosted: commercial !== undefined });
   const grantAllowances = personalProUserId === null ? null : readAllowances(env.APP_PLAN_ALLOWANCES, { hosted: true });
   // The selected allowances as the runtime applies them, and a saved choice of what stays applied at the reduction.
-  const operating = createOperating({ database: env.APP_DB, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, grantAllowances, now: clock });
+  const operating = createOperating({ database, store, appStore, manage, entitlement, commercial, namespaceOf, allowances, grantAllowances, now: clock });
   // Imports and recalculation: durable jobs whose steps run on the same queue behind live deliveries.
-  const jobs = new D1HistoryJobStore(env.APP_DB, { now: clock });
+  const jobs = new D1HistoryJobStore(database, { now: clock });
   // How far one import reaches: the hosted Free offer imports recent pull requests up to its allowance; paid plans and a
   // Community deployment import all recoverable history; an unestablished plan pauses the import rather than guessing.
   const importScope = async repositoryId => {
@@ -146,7 +150,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   };
   // A participation reward campaign runs only where Works can issue its reward. Invalid configuration leaves it off; it never blocks pages.
   // The store is composed regardless, so export and closure reach responses kept from an earlier campaign.
-  const participationStore = new D1ParticipationStore(env.APP_DB, { now: clock });
+  const participationStore = new D1ParticipationStore(database, { now: clock });
   const participationDelivery = commercial ? createParticipationDelivery({ store: participationStore, commercial, now: clock }) : undefined;
   let participation;
   if (commercial) {
@@ -169,7 +173,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   // The premium analytical extension, when the build joined one, is composed from the public host: the interval kit, the
   // turnover-v1 rules and a Contents-read installation credential minted only when a returned Turnover has an open tail.
   // Without the GitHub App credentials the extension reports the observation unavailable and the read still answers.
-  const premiumService = premium.service?.(createAnalyticalPremiumHost(env, { store: appStore, installationOf: async repositoryId => (await authStore.repositoryIdentity(repositoryId))?.installation_id, fetch }));
+  const premiumService = premium.service?.(createAnalyticalPremiumHost(env, { store: appStore, installationOf: async repositoryId => (await authStore.repositoryIdentity(repositoryId))?.installation_id, fetch: githubFetch }));
   if (!caches.has(env.APP_DB)) caches.set(env.APP_DB, { context: createContextCache(), interpretations: createAnalyticalCache() });
   const { context: cache, interpretations: interpretationCache } = caches.get(env.APP_DB);
   const analytics = createAnalytics({ appStore, entitlement, policies, namespaceOf, interpretationCache, premium: premiumService, now: clock });
@@ -186,7 +190,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   };
   auth = createAuthorizationService({ store: authStore, admission, analytics: analytics.service, provider, protector, returnContexts: [RETURN_CONTEXT], allowedOrigins, allowedCallbackUrls: [callbackUrl], sessionLifetimeMs: sessionDays * DAY, delegatedAdministration,
     closureRepositories: userId => appStore.personalClosureRepositories(userId),
-    closeAccount: ({ userId, repositories, sessionHash }) => closeLocalAccount({ database: env.APP_DB, userId, repositories, sessionHash, now: clock }), now: clock });
+    closeAccount: ({ userId, repositories, sessionHash }) => closeLocalAccount({ database, userId, repositories, sessionHash, now: clock }), now: clock });
   // Automatic setup (Business) for repositories a lifecycle delivery newly grants; the managed runtime calls it. It reads
   // the chooser's current permission on each repository through the App installation; without App credentials it holds.
   const permissionOf = env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY ? createRepositoryPermissionReader(env, { fetch }) : undefined;
@@ -194,7 +198,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   return {
     config: { origin, loopback, sessionDays, callbackUrl, siteOrigin: env.SITE_ORIGIN ?? 'https://diffdevil.dev', worksOrigin, retentionDays, allowedOrigins,
       admissionService: admissionServiceIdentity(origin, env.CF_VERSION_METADATA) },
-    now: clock, store, appStore, commercialStore, auth, provider, entitlement, policies, analytics, baseAnalytics, locator, commercial, commercialSource, namespaceOf, premium, manage, participation, participations, participationDelivery, participationConfiguration, participationStore, allowances, automaticSetup,
+    now: clock, timing, store, appStore, commercialStore, auth, provider, entitlement, policies, analytics, baseAnalytics, locator, commercial, commercialSource, namespaceOf, premium, manage, participation, participations, participationDelivery, participationConfiguration, participationStore, allowances, automaticSetup,
     operating, jobs, importScope, grantAllowances, maintainGrantAuthorization: releasedUserId => authStore.maintainPersonalPro(releasedUserId), queue: env.APP_QUEUE, cache
   };
 }
