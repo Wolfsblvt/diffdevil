@@ -32,14 +32,24 @@ export class D1AppReadStore {
     if (repositoryIds.length === 0) return standings;
     const now = this.now();
     for (const chunk of batches(repositoryIds)) {
-      const rows = await this.statement(`SELECT r.repository_id, r.installation_id, r.state, r.access_state, r.history_enabled, r.retention_days, r.execution_consent_reason, r.execution_consent_origin, r.history_consent_reason,
+      // Pick the latest delivery once for each selected repository. Separate correlated
+      // lookups for its fields scanned the delivery ledger for every field and repository.
+      const rows = await this.statement(`WITH selected_repositories AS (
+        SELECT repository_id FROM repositories WHERE repository_id IN (${placeholders(chunk)})
+      ), ranked_deliveries AS (
+        SELECT repository_id, code, state, received_at,
+          ROW_NUMBER() OVER (PARTITION BY repository_id ORDER BY received_at DESC, rowid) AS rank
+        FROM deliveries WHERE repository_id IN (SELECT repository_id FROM selected_repositories)
+      )
+        SELECT r.repository_id, r.installation_id, r.state, r.access_state, r.history_enabled, r.retention_days, r.execution_consent_reason, r.execution_consent_origin, r.history_consent_reason,
         r.history_consent_origin, r.history_consent_actor_id, r.writer_standing, r.updated_at, r.settings_revision, r.visibility, i.state AS installation_state, i.offboarding_at, i.account_id, i.account_kind, s.selected_at,
-        (SELECT d.code FROM deliveries d WHERE d.repository_id = r.repository_id ORDER BY d.received_at DESC LIMIT 1) AS last_delivery_code,
-        (SELECT d.state FROM deliveries d WHERE d.repository_id = r.repository_id ORDER BY d.received_at DESC LIMIT 1) AS last_delivery_state,
-        (SELECT d.received_at FROM deliveries d WHERE d.repository_id = r.repository_id ORDER BY d.received_at DESC LIMIT 1) AS last_delivery_at,
+        d.code AS last_delivery_code, d.state AS last_delivery_state, d.received_at AS last_delivery_at,
         EXISTS (SELECT 1 FROM deletion_tombstones t WHERE t.scope IN ('repository:' || r.repository_id, 'history:' || r.repository_id) AND t.reapply_until > ?) AS tombstoned
-        FROM repositories r JOIN installations i ON i.installation_id = r.installation_id LEFT JOIN repository_selections s ON s.repository_id = r.repository_id
-        WHERE r.repository_id IN (${placeholders(chunk)})`, now, ...chunk).all();
+        FROM selected_repositories selected
+        JOIN repositories r ON r.repository_id = selected.repository_id
+        JOIN installations i ON i.installation_id = r.installation_id
+        LEFT JOIN repository_selections s ON s.repository_id = r.repository_id
+        LEFT JOIN ranked_deliveries d ON d.repository_id = r.repository_id AND d.rank = 1`, ...chunk, now).all();
       for (const row of rows.results ?? []) {
         const executionActive = row.state === 'active' && row.access_state === 'available' && row.installation_state === 'active' && row.execution_consent_reason === null;
         const pauseReason = historyCollectionPause(row);

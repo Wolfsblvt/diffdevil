@@ -6,7 +6,7 @@ import { fileContinuity, turnover, turnoverEvidence } from './turnover-v1.mjs';
 export { interval, median, fileContinuity, turnover };
 
 const DAY = 86_400_000;
-const FILES_POLICY_READ_CONCURRENCY = 4;
+const POLICY_READ_CONCURRENCY = 4;
 const fileSurfaces = new Set(['overview', 'history', 'files', 'file']);
 const surfaces = new Set(['overview', 'prs', 'history', 'files', 'pr', 'file']);
 const states = new Set(['open', 'draft', 'merged', 'closed']);
@@ -240,9 +240,9 @@ export function createAnalyticalDataService({ store, authorize, entitlement, nam
         for (const repositoryId of granted) if (!await authorize({ repositoryId, actor, kind: 'read' })) throw fail('E_APP_DATA_UNAUTHORIZED');
         return freePage;
       }
-      // Files can span several repositories. Each policy read has its own sequential GitHub
-      // chain, but those chains are independent once scope and funding have been resolved.
-      const policyBatchSize = query.surface === 'files' ? FILES_POLICY_READ_CONCURRENCY : 1;
+      // Aggregate pages wait for fresh policy from several repositories. Each GitHub chain
+      // remains sequential, but the chains can overlap once access, scope and funding are known.
+      const policyBatchSize = query.surface === 'pr' || query.surface === 'file' ? 1 : POLICY_READ_CONCURRENCY;
       for (let offset = 0; offset < authorized.length; offset += policyBatchSize) {
         const batch = authorized.slice(offset, offset + policyBatchSize);
         const current = await Promise.all(batch.map(repositoryId => currentPolicy({ repositoryId, actor })));

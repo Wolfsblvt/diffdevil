@@ -79,7 +79,7 @@ test('Free and unauthorized readers cannot obtain premium names or aggregate fil
   await assert.rejects(service.query(query('overview'), actor), { code: 'E_APP_DATA_UNAUTHORIZED' });
 });
 
-test('Files overlaps independent current-policy reads and keeps the selected repository order', async () => {
+for (const surface of ['overview', 'prs', 'history', 'files']) test(`${surface} overlaps independent current-policy reads and keeps the selected repository order`, async () => {
   const repositoryIds = [17, 18, 19, 20, 21];
   const started = [];
   const firstPolicy = Promise.withResolvers();
@@ -95,7 +95,7 @@ test('Files overlaps independent current-policy reads and keeps the selected rep
     },
     premium: { files: async () => ({ files: [], sizeObservation: [] }) }
   });
-  const result = service.query(query('files', { repositoryIds: [...repositoryIds, 22] }), { authorizedRepositoryIds: repositoryIds });
+  const result = service.query(query(surface, { repositoryIds: [...repositoryIds, 22] }), { authorizedRepositoryIds: repositoryIds });
   await new Promise(resolve => setImmediate(resolve));
   const inFlight = [...started];
   firstPolicy.resolve();

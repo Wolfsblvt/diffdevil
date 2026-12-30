@@ -36,6 +36,9 @@ retain chart instances and keyboard state where the new view can still use them.
 The shared current-policy notice travels with the population that supplied its basis. Files keeps its title and
 period controls in the common response; its public deferred-body wrapper renders policy provenance or unavailable/retry
 beside the premium result. Other page headers use the same notice component. Premium modules do not duplicate it.
+Aggregate reads can resolve up to four repositories' current policies at once per request. Each read still follows
+the trusted default-branch chain and the response keeps the selected repository order. A refused policy read leaves
+retained measurements visible with the unavailable-policy notice.
 
 A 200 shell establishes only a valid local session and a rendered frame. It does not establish provider, plan or
 analytical health. An inaccessible detail returns 404 from its independently authorized data read and renders the
