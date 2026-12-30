@@ -32,7 +32,10 @@ function showSignIn(control: HTMLButtonElement, status: Element | null, restoreF
 }
 
 async function fragment(url: string, part: 'navigation' | 'notifications' | 'enrichment', signal?: AbortSignal): Promise<Document> {
-  const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': part }, signal });
+  // The initial fragments share a URL but carry different render headers. Bypass
+  // Chromium's cache lock so independent responses can start together.
+  const response = await fetch(url, { cache: part === 'enrichment' ? 'default' : 'no-store',
+    credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': part }, signal });
   if (response.redirected && response.url === new URL(recoveryPath, location.origin).href) {
     throw new Error('E_AUTH_REFRESH_INTERRUPTED');
   }
