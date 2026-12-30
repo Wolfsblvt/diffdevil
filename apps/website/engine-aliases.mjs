@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { fileURLToPath } from 'node:url';
 
-// Both static hosts use the same compiled engine and browser shims.
+// The website uses the compiled engine and browser shims for the playground.
 const engine = path => fileURLToPath(new URL(`../../dist/lib/${path}`, import.meta.url));
 export const engineAliases = [
   { find: /^node:crypto$/u, replacement: fileURLToPath(new URL('./src/shims/node-crypto.mjs', import.meta.url)) },

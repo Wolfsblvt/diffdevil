@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repositoryRoot } from './engine-node';
+import { repositoryRoot } from './repository-root';
 import { skillVersionOf } from './skill-version.mjs';
 import { renderSetup } from '../../setup-render.mjs';
 import { origins } from '../../public-origins.mjs';
