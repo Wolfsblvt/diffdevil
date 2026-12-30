@@ -107,7 +107,7 @@ export function budgetedClient(options = {}) {
 }
 
 async function mintInstallationClient(env, installationId, body, options = {}) {
-  const store = new D1AppStore(env.APP_DB, { installationAccounts: stagingInstallationAccounts(env) });
+  const store = new D1AppStore(options.database ?? env.APP_DB, { installationAccounts: stagingInstallationAccounts(env) });
   if (!await store.installationAdmitted(installationId)) throw appError('E_ACCESS_DISABLED');
   const jwt = await (options.createJwt ?? createAppJwt)({ appId: env.GITHUB_APP_ID, privateKey: env.GITHUB_APP_PRIVATE_KEY, ...(options.now === undefined ? {} : { now: options.now }) });
   const fetch = bindPlatformFetch(options.fetch);

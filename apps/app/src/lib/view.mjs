@@ -172,6 +172,7 @@ export async function loadView({ url, viewer, session, runtime, surface = 'prs',
   const premiumProvided = runtime.premium.provided, premiumHere = entitlement.premium && premiumProvided;
   const policyBasis = data?.policies?.some(policy => policy.standing !== 'current')
     ? 'current interpretation partly unavailable; retained base facts shown where unresolved' : 'under current policy';
+  if (scopeUnavailable || ['scope-unavailable', 'not-found', 'unavailable'].includes(dataStanding)) runtime.timing?.omit();
   return { state, scope, scopeUnavailable, namespacePartial, historyUnavailable, historyManageable, repositories, historyRepositories, retainedRepositories, ids, actor, contractScope, nowIso, period, periods: Object.values(PERIODS), window, pullRequests, lifecycle, current, previous, bounds, coverage, truncated, entitlement, premiumProvided, premiumHere, data, dataStanding, policyBasis, files, fileIdentity, fileHasSelectedPeriodActivity, titles, href, viewer };
 }
 

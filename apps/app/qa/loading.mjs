@@ -167,9 +167,14 @@ export async function loadingJourney({ page, check, shot, ORIGIN, settled, joine
   check('the navigation reply preserves the focused link while the population remains held', await page.getByRole('link', { name: 'History', exact: true }).first().evaluate(node => node === document.activeElement));
   check('repository navigation resolves independently of the held population', requests.includes('navigation'));
   await shot('loading-held-overview');
+  const pageData = page.waitForResponse(answer => answer.request().headers()['x-diffdevil-render'] === 'page');
   mode = 'pass'; release();
   await page.locator('[data-analytical-loading]').waitFor({ state: 'detached' });
   await settled();
+  const pageHeaders = (await pageData).headers();
+  check('only the authorized data response exposes fixed timing fields', response.headers()['server-timing'] === undefined
+    && /^access;dur=\d+(?:, (?:policy|github|d1);dur=\d+)*, response;dur=\d+$/u.test(pageHeaders['server-timing'] ?? '')
+    && pageHeaders['timing-allow-origin'] === undefined);
   check('the held view becomes the real retained population', /merged pull requests/iu.test(await page.locator('.a-hero-l .eb').innerText()) && Number((await page.locator('.a-hero-l .val .n').innerText()).replace(/\D/gu, '')) > 0);
   if (joined) check('acquired premium regions load their own browser modules and mount their charts', await page.locator('[data-premium-region] [data-chart]').count() > 0 && await page.locator('[data-premium-region] [data-chart]').evaluateAll(charts => charts.every(chart => chart.classList.contains('is-mounted') && !chart.classList.contains('is-failed'))));
   if (await page.locator('[data-loading-view-surface]').count()) check('dedicated Overview enrichment supplies the consumed Files context', await page.locator('[data-loading-view-surface]').first().getAttribute('data-loading-view-surface') === 'files');
@@ -220,15 +225,19 @@ export async function loadingJourney({ page, check, shot, ORIGIN, settled, joine
   check('direct internal fragments cannot bypass middleware authorization', internal.status() === 404);
   const deniedRead = page.waitForResponse(response => new URL(response.url()).pathname === '/pr/someone/else/1' && response.request().headers()['x-diffdevil-render'] === 'page');
   const generic = await page.goto(`${ORIGIN}/pr/someone/else/1`, { waitUntil: 'networkidle' });
-  check('an inaccessible detail returns a generic shell then an authorised 404 without protected detail', generic.status() === 200 && (await deniedRead).status() === 404 && await page.locator('.a-result').count() === 0 && /Not in your repositories/u.test(await page.locator('#main').innerText()));
+  const refused = await deniedRead;
+  check('an inaccessible detail returns a generic shell then a 404 without protected detail or timing', generic.status() === 200 && refused.status() === 404
+    && refused.headers()['server-timing'] === undefined && await page.locator('.a-result').count() === 0 && /Not in your repositories/u.test(await page.locator('#main').innerText()));
   const anonymous = await page.context().browser().newContext();
   try {
     const entrance = await anonymous.request.get(`${ORIGIN}/`, { maxRedirects: 0 });
     const publicHtml = await entrance.text();
     const denied = await anonymous.request.get(`${ORIGIN}/files`, { maxRedirects: 0 });
+    const fragment = await anonymous.request.get(`${ORIGIN}/files`, { maxRedirects: 0, headers: { 'x-diffdevil-render': 'page', 'sec-fetch-site': 'same-origin' } });
     check('signed-out entry stays public while analytical routes refuse the protected shell', entrance.status() === 200
       && publicHtml.includes('data-public-app-entrance') && !/data-analytical-loading|parser-guild|qa\.reader/u.test(publicHtml)
-      && denied.status() === 303 && denied.headers().location.startsWith('/sign-in'));
+      && denied.status() === 303 && denied.headers().location.startsWith('/sign-in')
+      && fragment.status() === 303 && fragment.headers()['server-timing'] === undefined);
   } finally { await anonymous.close(); }
   await page.unroute(`${ORIGIN}/**`);
   if (joined) {
