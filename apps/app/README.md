@@ -13,7 +13,9 @@ at that same root. The product website remains the fuller product explanation.
 The six analytical destinations first return the protected shell and navigation links after a local session check.
 No provider-derived repository name, plan or measurement is included in that generic shell. Navigation then reads
 the current viewer independently of the analytical population. Every acquisition opens the current authorization again; HTML fragments
-are private and not cached. Common analytical panels can finish before premium file regions and optional Manage
+are private and not cached. The independent page, navigation and notification requests also bypass the browser cache
+so Chromium can dispatch them together even though they share a URL. Common analytical panels can finish before
+premium file regions and optional Manage
 notifications. A temporary read failure stays in its region with a keyboard-operable retry and explicit unavailable standing.
 While GitHub access is being renewed, the page, repository list and file-history regions explain the wait
 beside their retry controls. A view change keeps the previous view visible until the new one can load.

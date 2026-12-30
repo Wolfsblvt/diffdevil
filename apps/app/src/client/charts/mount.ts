@@ -98,7 +98,9 @@ export async function swapTo(url: string, { reason }: { reason: 'period' | 'buck
   if (reason === 'period') document.body.classList.add('is-leaving');
   let html: string;
   try {
-    const response = await fetch(url, { credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': 'page' }, signal: controller.signal });
+    // The page can use the same URL as the independent chrome fragments.
+    const response = await fetch(url, { cache: 'no-store',
+      credentials: 'same-origin', headers: { accept: 'text/html', 'x-diffdevil-render': 'page' }, signal: controller.signal });
     if (response.redirected && new URL(response.url).pathname === '/sign-in') { location.href = response.url; return false; }
     requireAnalyticalResponse(response);
     html = await response.text();
