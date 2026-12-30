@@ -24,7 +24,7 @@ import { createAnalytics } from './analytics.mjs';
 import { createLocator } from './locator.mjs';
 import { createContextCache } from './viewer.mjs';
 import { createAnalyticalCache } from '../../../github-app/analytical-cache.mjs';
-import { timedDatabase } from './request-timing.mjs';
+import { timedDatabase, timedGitHubFetch } from './request-timing.mjs';
 import { D1ManageStore } from './manage/store.mjs';
 import { closeLocalAccount } from './manage/account-closure.mjs';
 import { readAllowances } from './manage/allowances.mjs';
@@ -63,7 +63,7 @@ export function readOrigin(value) {
 export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium = COMMUNITY, timing } = {}) {
   if (!env?.APP_DB) throw new TypeError('The App needs the APP_DB D1 binding.');
   const database = timing ? timedDatabase(env.APP_DB, timing) : env.APP_DB;
-  const githubFetch = timing ? (...args) => timing.measure('github', () => fetch(...args)) : fetch;
+  const githubFetch = timing ? timedGitHubFetch(fetch, timing) : fetch;
   const { origin, loopback } = readOrigin(required(env, 'APP_ORIGIN'));
   const sessionDays = Number(env.APP_SESSION_DAYS ?? DEFAULT_SESSION_DAYS);
   if (!Number.isSafeInteger(sessionDays) || sessionDays < 1 || sessionDays > 365) throw new TypeError('APP_SESSION_DAYS must be a whole number of days between 1 and 365.');
@@ -112,7 +112,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   const namespaceOf = async ({ repositoryId }) => { try { return await commercialStore.repositoryNamespace(repositoryId); } catch { return undefined; } };
   // Defaults are adopted and Business revisions are published into repository settings.
   const policyReader = createPolicyReader(appStore, { repositoryIdentity: id => authStore.repositoryIdentity(id),
-    resolvePolicy: createPolicyResolver(env, { fetch: installationFetch }) });
+    resolvePolicy: createPolicyResolver(env, { fetch: installationFetch, database }) });
   const policies = timing ? { current: input => timing.measure('policy', () => policyReader.current(input)) } : policyReader;
   // The authorization service is composed first so the commercial consumer and the analytics route can share it.
   let auth;
@@ -173,7 +173,7 @@ export function createAppRuntime(env, { fetch = globalThis.fetch, now, premium =
   // The premium analytical extension, when the build joined one, is composed from the public host: the interval kit, the
   // turnover-v1 rules and a Contents-read installation credential minted only when a returned Turnover has an open tail.
   // Without the GitHub App credentials the extension reports the observation unavailable and the read still answers.
-  const premiumService = premium.service?.(createAnalyticalPremiumHost(env, { store: appStore, installationOf: async repositoryId => (await authStore.repositoryIdentity(repositoryId))?.installation_id, fetch: githubFetch }));
+  const premiumService = premium.service?.(createAnalyticalPremiumHost(env, { store: appStore, installationOf: async repositoryId => (await authStore.repositoryIdentity(repositoryId))?.installation_id, fetch: githubFetch, database }));
   if (!caches.has(env.APP_DB)) caches.set(env.APP_DB, { context: createContextCache(), interpretations: createAnalyticalCache() });
   const { context: cache, interpretations: interpretationCache } = caches.get(env.APP_DB);
   const analytics = createAnalytics({ appStore, entitlement, policies, namespaceOf, interpretationCache, premium: premiumService, now: clock });

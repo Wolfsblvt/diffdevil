@@ -44,7 +44,9 @@ For signed-in same-origin page-data and enrichment GETs, the private response ca
 In Chromium, open Network, select the page-data or enrichment request, and read its Timing tab.
 Compare `access` (session and viewer resolution) and `response` (view loading through response headers).
 `policy` spans current-policy resolution, from local settings through the trusted GitHub read and compilation.
-`github` covers the App's GitHub fetches through response headers, and `d1` covers App D1 statements and batches.
+`github` covers waits for GitHub response headers and the body reads or cancellations each client awaits, including
+the user client's JSON read and the installation client's bounded stream reads. `d1` covers App D1 statements and
+batches, including installation admission when the App restricts GitHub accounts.
 Each name counts elapsed time with at least one operation in flight, so parallel operations in that stage count
 once. Stages overlap: a D1 statement or GitHub fetch can contribute to `policy`, `access` or `response`.
 Compare the values individually and alongside browser first-byte time. An unexercised stage is omitted.

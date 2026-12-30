@@ -30,6 +30,39 @@ export function createRequestTiming(now = () => performance.now()) {
   };
 }
 
+// Workers and Node use native receivers for Response and stream methods.
+function observe(target, intercept) {
+  return new Proxy(target, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      return intercept(key, value) ?? (typeof value === 'function' ? value.bind(target) : value);
+    }
+  });
+}
+
+/** Time GitHub headers and the reads that the user and installation clients already await. */
+export function timedGitHubFetch(fetch, timing) {
+  const timed = (receiver, method) => (...args) => timing.measure('github', () => method.apply(receiver, args));
+  return async (...args) => {
+    const response = await timing.measure('github', () => fetch(...args));
+    // Keep the original stream and its backpressure. In particular, the installation
+    // client still stops reading and cancels as soon as the response exceeds its budget.
+    return observe(response, (key, value) => {
+      if (key === 'json') return timed(response, value);
+      if (key !== 'body' || !value) return undefined;
+      const body = value;
+      return observe(body, (key, value) => {
+        if (key === 'cancel') return timed(body, value);
+        if (key !== 'getReader') return undefined;
+        return (...args) => {
+          const reader = value.apply(body, args);
+          return observe(reader, (key, value) => key === 'read' || key === 'cancel' ? timed(reader, value) : undefined);
+        };
+      });
+    });
+  };
+}
+
 /** Time statement execution and batches at the App's D1 binding, preserving native statements inside batches. */
 export function timedDatabase(database, timing) {
   const statements = new WeakMap();
