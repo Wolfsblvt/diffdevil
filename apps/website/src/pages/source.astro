@@ -6,16 +6,16 @@ import { join } from 'node:path';
 import Base from '../layouts/Base.astro';
 import { sourceTargets } from '../../../manual/source-resolver.mjs';
 import { entries } from '../../docs-manifest.mjs';
-// Repository commands run from the repository root. Astro relocates this module
-// during prerendering, so import.meta.url cannot identify maintained source files.
-const root = process.cwd();
-const ref = process.env.DIFFDEVIL_SOURCE_REF ?? execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-const state = JSON.parse(readFileSync(join(root,'apps/manual/authoring-state.json'),'utf8'));
+import { repositoryRoot } from '../lib/repository-root';
+const ref = process.env.DIFFDEVIL_SOURCE_REF ?? execFileSync('git', ['rev-parse', 'HEAD'], {
+  cwd: repositoryRoot, encoding: 'utf8', windowsHide: true,
+}).trim();
+const state = JSON.parse(readFileSync(join(repositoryRoot, 'apps/manual/authoring-state.json'), 'utf8'));
 const legacySources = entries.map(entry => {
   if (!entry.source) throw new Error('A selected legacy entry has no source identity.');
   return entry.source;
 });
-const targets = sourceTargets({ref,state,exists:(path:string)=>existsSync(join(root,path)),legacySources});
+const targets = sourceTargets({ ref, state, exists: (path: string) => existsSync(join(repositoryRoot, path)), legacySources });
 ---
 <Base title="Source" description="Open a selected diffdevil source document." noindex>
   <section class="wrap source-resolver">

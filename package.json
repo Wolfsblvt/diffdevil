@@ -30,7 +30,7 @@
     "website:build:publication": "node tools/website-publication.mjs",
     "website:docs": "node tools/website-docs.mjs --report",
     "website:build": "npm run build && npm run website:assets && npm run website:docs && astro build --root apps/website",
-    "website:dev": "npm run build && npm run website:assets && npm run website:docs && astro dev --root apps/website",
+    "website:dev": "npm run build && npm run website:assets && npm run website:docs && node tools/website-dev.mjs",
     "website:preview": "astro preview --root apps/website",
     "website:check": "node tools/website-docs.mjs && astro sync --root apps/website && node tools/website-typecheck.mjs apps/website",
     "check:website": "node tools/website-assets.mjs && node tools/website-docs.mjs && astro build --root apps/website",

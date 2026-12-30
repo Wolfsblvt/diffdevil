@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Build-time access to the shared engine and the repository-owned specimens. Runs in
- * Node during `astro build`; the numbers on static surfaces are computed here from the
- * same engine the CLI ships, never typed into copy.
+ * Node-side access to the shared engine and repository-owned specimens. Rendered
+ * measurements come from the same engine the CLI ships.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { analyzeDiff, readReport } from '@wolfsblvt/diffdevil/core';
-import type { Report, NumericMeasurement } from '@wolfsblvt/diffdevil/core';
-import { compilePolicy, createPlan, evaluatePolicy, explainPolicy, readPolicyYaml } from '@wolfsblvt/diffdevil/policy';
-import type { CompiledPolicy, PolicyResult } from '@wolfsblvt/diffdevil/policy';
-import { formatReport } from '@wolfsblvt/diffdevil/format';
-import { unwrap } from '@wolfsblvt/diffdevil/errors';
+import {
+  analyzeDiff, readReport, compilePolicy, createPlan, evaluatePolicy, explainPolicy, readPolicyYaml, formatReport, unwrap,
+  type Report, type NumericMeasurement, type CompiledPolicy, type PolicyResult,
+} from '@wolfsblvt/diffdevil';
 import { repositoryRoot } from './repository-root';
 
 export { repositoryRoot };
